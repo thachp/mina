@@ -84,6 +84,10 @@ test("Branded browser onboarding keeps the same passkey at the original issuer",
     assert.equal(new URL(href).origin,branded);
     assert.match(new URL(href).hash,/^#[a-f0-9]{64}$/);
 
+    await page.goto(branded+"/manage#inviteProfile=1f63bbdd-c4fa-4ef4-8e43-49379c33cc89&inviteAccount=synthetic-caregiver");
+    await page.getByText("Nothing has been sent.",{exact:false}).waitFor({timeout:3500});
+    assert.equal(await page.locator("#invite input[name=accountId]").inputValue(),"synthetic-caregiver");
+    assert.equal(new URL(page.url()).hash,"");
     await page.goto(branded+"/log");
     await page.getByRole("heading",{name:"Private care log"}).waitFor({timeout:3500});
     await page.getByText("MCP access is currently enabled.",{exact:false}).waitFor({timeout:3500});
@@ -97,6 +101,11 @@ test("Branded browser onboarding keeps the same passkey at the original issuer",
     await page.waitForURL(branded+"/sign-in",{timeout:4000});
     await page.goto(branded+"/log");
     await page.waitForURL(branded+"/sign-in",{timeout:4000});
+
+    await page.goto(branded+"/manage#inviteProfile=1f63bbdd-c4fa-4ef4-8e43-49379c33cc89&inviteAccount=synthetic-caregiver");
+    await page.waitForURL(u=>u.pathname==="/sign-in");
+    await page.getByRole("button",{name:"Sign in with a passkey"}).click();
+    await page.getByText("Nothing has been sent.",{exact:false}).waitFor({timeout:5000});
 
     await page.goto(canonical+"/sign-in");
     await page.getByRole("button",{name:"Sign in with a passkey"}).click();

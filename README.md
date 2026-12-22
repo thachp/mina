@@ -52,3 +52,10 @@ allow a specific OAuth connection to read feeding, diaper, sleep and weight from
 the primary API hostname. Browser logging continues. Free-text observations and
 MCP writes remain blocked, other accounts are not granted access, and revocation
 blocks subsequent reads without retracting data already stored by the client.
+
+On the primary MCP endpoint, `create_profile` creates a browser-only profile,
+`invite_caregiver` gives the owner a review link (it does not send or generate a
+code), and `accept_invite` redeems an account-bound code. Use the account and
+profile IDs from Manage. These actions do not opt a private profile into MCP
+reporting. As an alternative to giving a client the invite code, redeem it
+directly on the Manage page.

@@ -51,6 +51,7 @@ test("Cloudflare Worker: OAuth and MCP caregiver lifecycle",async()=>{
     const register=new URL(discovery.registration_endpoint).pathname;
     const redirectUri="https://client.example.test/callback";
     const client=await check(await post(register,{client_name:"Synthetic test client",redirect_uris:[redirectUri],token_endpoint_auth_method:"none",grant_types:["authorization_code"],response_types:["code"],scope:"mcp:access"}),201);
+    let testLoginIp=50;
     async function tokenFor(user,resource=base+"/mcp",selected=client){
       const verifier=randomBytes(32).toString("base64url");
       const challenge=createHash("sha256").update(verifier).digest("base64url");
@@ -60,7 +61,7 @@ test("Cloudflare Worker: OAuth and MCP caregiver lifecycle",async()=>{
       assert.equal(before.status,302,await before.clone().text());
       const login=new URL(before.headers.get("location"),base);
       assert.equal(login.pathname,"/sign-in");
-      const signedIn=await post("/api/auth/sign-in/email",{email:user.body.email,password:user.body.password,oauth_query:login.search.slice(1)},undefined,resource===api+"/mcp"?"192.0.2.15":resource===branded+"/mcp"?"192.0.2.14":user.testIp);
+      const signedIn=await post("/api/auth/sign-in/email",{email:user.body.email,password:user.body.password,oauth_query:login.search.slice(1)},undefined,"192.0.2."+testLoginIp++);
       const loginBody=await check(signedIn,200);
       assert.ok(loginBody.url,JSON.stringify(loginBody));
       const updated=signedIn.headers.getSetCookie().map(x=>x.split(";")[0]).join("; ");
@@ -87,6 +88,7 @@ test("Cloudflare Worker: OAuth and MCP caregiver lifecycle",async()=>{
     assert.equal((await rpc(caregiverToken,"tools/list")).status,200);
     const apiToken=await tokenFor(caregiver,api+"/mcp");
     const ownerApiToken=await tokenFor(owner,api+"/mcp");
+    const outsiderApiToken=await tokenFor(outsider,api+"/mcp");
     const otherClient=await check(await post(register,{client_name:"Other synthetic app",redirect_uris:[redirectUri],token_endpoint_auth_method:"none",grant_types:["authorization_code"],response_types:["code"],scope:"mcp:access"}),201);
     const otherOwnerApiToken=await tokenFor(owner,api+"/mcp",otherClient);
     assert.equal((await rpc(apiToken,"tools/list",undefined,api)).status,200);
@@ -99,6 +101,32 @@ test("Cloudflare Worker: OAuth and MCP caregiver lifecycle",async()=>{
       assert.equal(r.status,200,body);
       return JSON.parse(body.startsWith("event:")||body.startsWith("data:")?body.split("\n").find(x=>x.startsWith("data: ")).slice(6):body).result;
     }
+    const currentTools=await (await rpc(ownerApiToken,"tools/list",undefined,api)).text();
+    for(const name of ["create_profile","invite_caregiver","accept_invite"]) assert.match(currentTools,new RegExp(name));
+    assert.doesNotMatch(await (await rpc(ownerToken,"tools/list")).text(),/create_profile|invite_caregiver|accept_invite/);
+    const created=await tool(ownerApiToken,"create_profile",{label:"Synthetic MCP-created profile",timezone:"America/Los_Angeles"},api);
+    assert.notEqual(created.isError,true,JSON.stringify(created));
+    const {childId:privateId,visibility}=JSON.parse(created.content[0].text);
+    assert.equal(visibility,"web-only");
+    const ownerManage=await check(await fetch("/manage/me",{headers:{cookie:owner.cookie}}),200);
+    assert.ok(ownerManage.children.some(c=>c.id===privateId&&c.role==="owner"&&c.webOnly===1));
+    const privateList=JSON.parse((await tool(ownerApiToken,"list_children",{},api)).content[0].text);
+    assert.ok(!privateList.some(c=>c.id===privateId));
+    const inviteArgs={childId:privateId,accountId:caregiver.id};
+    assert.equal((await tool(apiToken,"invite_caregiver",inviteArgs,api)).isError,true);
+    const draft=JSON.parse((await tool(ownerApiToken,"invite_caregiver",inviteArgs,api)).content[0].text);
+    const review=new URL(draft.reviewUrl);
+    assert.equal(review.origin,branded);
+    assert.equal(review.pathname,"/manage");
+    assert.equal(new URLSearchParams(review.hash.slice(1)).get("inviteAccount"),caregiver.id);
+    assert.equal((await db.prepare("SELECT COUNT(*) AS n FROM invitation WHERE child_id=?").bind(privateId).first()).n,0);
+    const {code:privateCode}=await check(await post("/manage/children/"+privateId+"/invite",{accountId:caregiver.id},owner.cookie),200);
+    assert.equal((await tool(outsiderApiToken,"accept_invite",{code:privateCode},api)).isError,true);
+    assert.equal(JSON.parse((await tool(apiToken,"accept_invite",{code:privateCode},api)).content[0].text).accepted,true);
+    assert.equal((await tool(apiToken,"accept_invite",{code:privateCode},api)).isError,true);
+    const caregiverManage=await check(await fetch("/manage/me",{headers:{cookie:caregiver.cookie}}),200);
+    assert.ok(caregiverManage.children.some(c=>c.id===privateId&&c.role==="caregiver"&&c.webOnly===1));
+    assert.ok(!JSON.parse((await tool(apiToken,"list_children",{},api)).content[0].text).some(c=>c.id===privateId));
     const list=await rpc(ownerToken,"tools/list");const listed=await list.text();assert.equal(list.status,200,listed);assert.match(listed,/query_events/);
     const time="2026-12-19T19:00:00Z";
     const ev={childId,idempotencyKey:randomUUID(),event:{kind:"feeding",occurredAt:time,details:{offeredMl:90,consumedMl:55,certainty:"measured"}}};

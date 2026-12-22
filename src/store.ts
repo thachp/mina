@@ -27,6 +27,10 @@ export const queryInput = z.object({
   cursor:z.object({at:instant,id:uuid}).strict().optional(),
   limit:z.number().int().min(1).max(100).default(50),
 }).strict().refine(q => Date.parse(q.to) > Date.parse(q.from) && Date.parse(q.to)-Date.parse(q.from) <= 93*86400000, "Choose a date range of at most 93 days");
+export const profileInput=z.object({label:z.string().trim().min(1).max(60),timezone:z.string().max(80).refine(x=>{try{new Intl.DateTimeFormat("en",{timeZone:x});return true;}catch{return false;}})}).strict();
+const accountIdInput=z.string().trim().min(1).max(128);
+export const inviteInput=z.object({childId:uuid,accountId:accountIdInput}).strict();
+export const acceptInput=z.object({code:uuid}).strict();
 const id = () => crypto.randomUUID();
 const digest = async (x: string) => Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(x))),b=>b.toString(16).padStart(2,"0")).join("");
 export class Failure extends Error { readonly status: number; constructor(status: number,message: string){super(message);this.status=status;} }
@@ -52,7 +56,7 @@ export function tracker(db: D1Database, actor: string, channel:"manage"|"mcp"|"w
       return (await stmt("SELECT c.id,c.label,c.timezone,m.role"+state+" FROM child c JOIN membership m ON m.child_id=c.id WHERE m.actor_id=?"+where+" ORDER BY c.id",actor,...readArgs).all()).results;
     },
     async create(input: unknown){
-      const {label,timezone}=z.object({label:z.string().trim().min(1).max(60),timezone:z.string().max(80).refine(x=>{try{new Intl.DateTimeFormat("en",{timeZone:x});return true;}catch{return false;}})}).strict().parse(input);
+      const {label,timezone}=profileInput.parse(input);
       const childId=id();
       await db.batch([stmt("INSERT INTO child (id,label,timezone,web_only) VALUES (?,?,?,?)",childId,label,timezone,channel==="web"?1:0),stmt("INSERT INTO membership VALUES (?,?,'owner')",childId,actor)]);
       return {childId,label,timezone};
@@ -92,8 +96,17 @@ export function tracker(db: D1Database, actor: string, channel:"manage"|"mcp"|"w
       if(!result.meta.changes && !(await this.connections(childId)).connections.some(x=>x.id===clientId&&x.enabled===1))throw deny();
       return {enabled};
     },
+    async prepareInvite(input:unknown,web:string){
+      const {childId,accountId}=inviteInput.parse(input);
+      if(accountId===actor)throw new Failure(400,"Choose the other caregiver's account ID");
+      const owner=await stmt("SELECT 1 AS allowed FROM membership WHERE child_id=? AND actor_id=? AND role='owner'",childId,actor).first();
+      if(!owner)throw deny();
+      const review=new URL("/manage",web);
+      review.hash=new URLSearchParams({inviteProfile:childId,inviteAccount:accountId}).toString();
+      return {reviewUrl:review.href,status:"Owner confirmation required. No invitation created or sent."};
+    },
     async invite(childId: string,input: unknown){
-      const {accountId}=z.object({accountId:z.string().min(1).max(128)}).strict().parse(input);
+      const {accountId}=z.object({accountId:accountIdInput}).strict().parse(input);
       if(accountId===actor) throw new Failure(400,"Choose the other caregiver's account ID");
       const code=id(), expires=Date.now()+86400000;
       const result=await stmt("INSERT INTO invitation(digest,child_id,invitee,expires_at) SELECT ?,?,?,? WHERE EXISTS(SELECT 1 FROM membership WHERE child_id=? AND actor_id=? AND role='owner')",await digest(code),childId,accountId,expires,childId,actor).run();
@@ -101,13 +114,13 @@ export function tracker(db: D1Database, actor: string, channel:"manage"|"mcp"|"w
       return {code,expiresAt:new Date(expires).toISOString()};
     },
     async accept(input: unknown){
-      const {code}=z.object({code:uuid}).strict().parse(input);
+      const {code}=acceptInput.parse(input);
       const row=await stmt("UPDATE invitation SET accepted_at=? WHERE digest=? AND invitee=? AND accepted_at IS NULL AND expires_at>? RETURNING child_id",Date.now(),await digest(code),actor,Date.now()).first();
       if(!row) throw deny();
       return {childId:row.child_id};
     },
     async revoke(childId: string,input: unknown){
-      const {accountId}=z.object({accountId:z.string().min(1).max(128)}).strict().parse(input);
+      const {accountId}=z.object({accountId:accountIdInput}).strict().parse(input);
       const allowed="EXISTS(SELECT 1 FROM membership WHERE child_id=? AND actor_id=? AND role='owner')";
       const [owner]=await db.batch([
         stmt("SELECT 1 AS allowed WHERE "+allowed,childId,actor),

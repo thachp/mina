@@ -8,7 +8,7 @@ import {oauthProviderAuthServerMetadata} from "@better-auth/oauth-provider";
 import {createMcpHandler,McpServer} from "@modelcontextprotocol/server";
 import {D1Dialect} from "kysely-d1";
 import {ZodError} from "zod";
-import {tracker,eventInput,queryInput,Failure} from "./store.ts";
+import {tracker,eventInput,queryInput,profileInput,inviteInput,acceptInput,Failure} from "./store.ts";
 import {careLog} from "./care-log.ts";
 
 interface Env extends EmailInviteEnv {
@@ -92,13 +92,19 @@ function errorReply(e: unknown){
 function toolResult(work: Promise<unknown>){
   return work.then(value=>({content:[{type:"text" as const,text:JSON.stringify(value)}]})).catch(e=>({isError:true,content:[{type:"text" as const,text:e instanceof Failure?e.message:e instanceof ZodError?"Invalid event or date range":"Request failed"}]}));
 }
-function handlerFor(db: D1Database,actor: string,connection: string){
+function handlerFor(db: D1Database,actor: string,connection: string,web:string){
   const t=tracker(db,actor,"mcp",connection);
   return createMcpHandler(()=>{
     const server=new McpServer({name:"Caregiver tracker",version:"0.1.0"});
     server.registerTool("list_children",{description:"List profiles available to the signed-in caregiver.",annotations:{readOnlyHint:true,openWorldHint:false}},()=>toolResult(t.list()));
     server.registerTool("log_event",{description:"Log one explicitly requested caregiver event. Do not infer missing or uncertain amounts. Reuse the same UUID idempotency key for retries.",inputSchema:eventInput,annotations:{readOnlyHint:false,destructiveHint:false,idempotentHint:true,openWorldHint:false}},x=>toolResult(t.log(x)));
     server.registerTool("query_events",{description:"Read events in a bounded inclusive-start, exclusive-end time range. Use the profile timezone for local days and follow cursors for totals. Separate estimated and unknown amounts from measured consumption. No entries means nothing was logged.",inputSchema:queryInput,annotations:{readOnlyHint:true,openWorldHint:false}},x=>toolResult(t.query(x)));
+    if(connection){
+      const privateProfiles=tracker(db,actor,"web");
+      server.registerTool("create_profile",{description:"Only on explicit request, create a private browser-only profile under this caregiver account. Ask for a label and IANA time zone; do not guess. The app does not get access to the profile or its records. Do not retry automatically.",inputSchema:profileInput,annotations:{readOnlyHint:false,destructiveHint:false,idempotentHint:false,openWorldHint:false}},x=>toolResult(privateProfiles.create(x).then(({childId})=>({childId,visibility:"web-only",manageUrl:new URL("/manage",web).href}))));
+      server.registerTool("invite_caregiver",{description:"Prepare an owner-only invite review link using the recipient's exact Mina Account ID and profile ID (from Manage). The owner must review and generate the code in Mina. This tool sends nothing, creates no invitation, and grants no access.",inputSchema:inviteInput,annotations:{readOnlyHint:true,openWorldHint:false}},x=>toolResult(t.prepareInvite(x,web)));
+      server.registerTool("accept_invite",{description:"Only on explicit request, accept a one-time caregiver invite addressed to the signed-in Mina account. Use the exact invite code; never repeat it back. This does not enable MCP record access on a private browser profile.",inputSchema:acceptInput,annotations:{readOnlyHint:false,destructiveHint:false,idempotentHint:false,openWorldHint:false}},x=>toolResult(t.accept(x).then(()=>({accepted:true,careLogUrl:new URL("/log",web).href}))));
+    }
     return server;
   },{legacy:"stateless"});
 }
@@ -113,13 +119,18 @@ const passwordLogin='<form id="login"><label>Email <input name="email" type="ema
 const htmlLogin='<p>Use your existing Mina passkey. If this is your first visit, open your private account invitation first.</p><form id="passkey-login"><button>Sign in with a passkey</button></form>';
 const htmlSetup='<form id="setup"><label>Name <input name="name" required></label><br><label>Email <input name="email" type="email" required></label><br><label>Password <input name="password" type="password" required minlength="12"></label><br><label>Setup code <input name="setupCode" type="password" required></label><br><button>Create account</button></form>';
 const htmlOnboard='<p>Use this private invitation to set up a passkey. The profile owner will confirm sharing separately.</p><form id="onboard"><button>Create passkey</button></form>';
-const htmlManage='<p>Share your Account ID with the profile owner so they can invite you.</p><pre id="state"></pre><form id="enrollment"><button>Create private account link</button></form><form id="child"><h2>New profile</h2><label>Profile label <input name="label" required maxlength="60"></label><br><label>Time zone <input name="timezone" value="America/Los_Angeles" required></label><br><button>Create profile</button></form><form id="invite"><h2>Invite caregiver</h2><label>Profile ID <input name="childId" required></label><br><label>Caregiver account ID <input name="accountId" required></label><br><button>Generate private invite code</button></form><form id="accept"><h2>Accept invite</h2><label>Invite code <input name="code" required></label><br><button>Accept</button></form><form id="revoke"><h2>Remove caregiver</h2><label>Profile ID <input name="childId" required></label><br><label>Caregiver account ID <input name="accountId" required></label><br><button>Revoke access</button></form>';
+const htmlManage='<p>Share your Account ID with the profile owner so they can invite you.</p><pre id="state"></pre><form id="enrollment"><button>Create private account link</button></form><form id="child"><h2>New profile</h2><label>Profile label <input name="label" required maxlength="60"></label><br><label>Time zone <input name="timezone" value="America/Los_Angeles" required></label><br><button>Create profile</button></form><form id="invite"><h2>Invite caregiver</h2><p id="invite-review" hidden>Review the profile ID and recipient Account ID below before generating a private code. Nothing has been sent.</p><label>Profile ID <input name="childId" required></label><br><label>Caregiver account ID <input name="accountId" required></label><br><button>Generate private invite code</button></form><form id="accept"><h2>Accept invite</h2><label>Invite code <input name="code" required></label><br><button>Accept</button></form><form id="revoke"><h2>Remove caregiver</h2><label>Profile ID <input name="childId" required></label><br><label>Caregiver account ID <input name="accountId" required></label><br><button>Revoke access</button></form>';
 const ui=`
 const status=document.querySelector("#status");
 const call=async(path,data)=>{const r=await fetch(path,data===undefined?{}:{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(data)});const b=await r.json();if(!r.ok)throw Error(b.error||b.message||"Request failed");return b;};
 const refresh=async()=>{const el=document.querySelector("#state");if(el){const b=await call("/manage/me");el.textContent="Your account ID: "+b.accountId+"\\n"+b.children.map(c=>c.label+" ("+c.role+"): "+c.id).join("\\n");}};
 const bind=(id,fn)=>document.getElementById(id)?.addEventListener("submit",async e=>{e.preventDefault();try{await fn(Object.fromEntries(new FormData(e.target)),e.submitter);await refresh();}catch(err){status.textContent=err.message;}});
 const oauth_query=location.search.slice(1);
+const inviteReviewHash=(()=>{
+  if(location.pathname!=="/sign-in"||oauth_query)return "";
+  const p=new URLSearchParams(location.hash.slice(1));
+  return p.has("inviteProfile")&&p.has("inviteAccount")?location.hash:"";
+})();
 const inviteCode=location.pathname==="/onboard"?location.hash.slice(1):"";
 if(inviteCode) history.replaceState(null,"",location.pathname);
 const config=document.querySelector("main");
@@ -167,7 +178,7 @@ bind("passkey-login",async ()=>{
   if(!credential) throw Error("Passkey sign-in was cancelled.");
   const b=await call("/api/auth/passkey/verify-authentication",{response:credential.toJSON(),...(oauth_query?{oauth_query}:{})});
   if(oauth_query&&!b.url) throw Error("Start the MCP connection again.");
-  location.assign(b.url||"/manage");
+  location.assign(b.url||"/manage"+inviteReviewHash);
 });
 bind("email-invite",async ()=>{
   const button=document.querySelector("#email-invite button");
@@ -183,13 +194,26 @@ bind("enrollment",async ()=>{
   link.textContent=link.href;
   status.replaceChildren("Share this 30-minute link privately. It creates an account, not profile access: ",link);
 });
-bind("login",async d=>{const b=await call("/api/auth/sign-in/email",{...d,...(oauth_query?{oauth_query}:{})});location.assign(b.url||"/manage");});
+bind("login",async d=>{const b=await call("/api/auth/sign-in/email",{...d,...(oauth_query?{oauth_query}:{})});location.assign(b.url||"/manage"+inviteReviewHash);});
 bind("setup",async d=>{await call("/signup",d);location.assign("/manage");});
 bind("consent",async (_,button)=>{const b=await call("/api/auth/oauth2/consent",{accept:button.value==="yes",oauth_query});if(!b.url)throw Error("No authorization redirect");location.assign(b.url);});
 bind("child",async d=>{await call("/manage/children",d);status.textContent="Profile created";});
 bind("invite",async ({childId,...d})=>{const b=await call("/manage/children/"+encodeURIComponent(childId)+"/invite",d);status.textContent="Share this code privately: "+b.code;});
 bind("accept",async d=>{await call("/manage/accept",d);status.textContent="Invite accepted";});
 bind("revoke",async ({childId,...d})=>{await call("/manage/children/"+encodeURIComponent(childId)+"/revoke",d);status.textContent="Access revoked";});
+function showInviteReview(){
+  const form=document.querySelector("#invite");
+  const draft=new URLSearchParams(location.hash.slice(1));
+  if(!form||!draft.has("inviteProfile")||!draft.has("inviteAccount"))return;
+  history.replaceState(null,"",location.pathname+location.search);
+  const child=draft.get("inviteProfile"), account=draft.get("inviteAccount");
+  if(!/^[a-f0-9-]{36}$/i.test(child)||!account||account.length>128)return;
+  form.elements.childId.value=child;form.elements.accountId.value=account;
+  document.querySelector("#invite-review").hidden=false;
+  form.scrollIntoView();
+}
+showInviteReview();
+addEventListener("hashchange",showInviteReview);
 refresh().catch(e=>{status.textContent=e.message;});
 `;
 export default {async fetch(request: Request,env: Env){
@@ -208,7 +232,7 @@ export default {async fetch(request: Request,env: Env){
       if(request.headers.has("Origin")&&request.headers.get("Origin")!==url.origin) return json({error:"Origin denied"},403);
       if(request.method!=="POST") return new Response(null,{status:405,headers:{Allow:"POST"}});
       return await requireMcpAuth(issuer,(req,claims)=>typeof claims.sub==="string"
-        ?handlerFor(env.DB,claims.sub,env.MCP_API_ORIGIN && url.origin===new URL(env.MCP_API_ORIGIN).origin && typeof claims.azp==="string"?claims.azp:"").fetch(req):json({error:"Unknown account"},401),{resource,requiredScopes:[scope]})(request);
+        ?handlerFor(env.DB,claims.sub,env.MCP_API_ORIGIN && url.origin===new URL(env.MCP_API_ORIGIN).origin && typeof claims.azp==="string"?claims.azp:"",web).fetch(req):json({error:"Unknown account"},401),{resource,requiredScopes:[scope]})(request);
     }
     if(url.origin!==origin){
       // The existing login origin remains the WebAuthn relying party and OAuth issuer.
@@ -276,7 +300,7 @@ export default {async fetch(request: Request,env: Env){
       if(path==="/"||path==="/sign-in") return page("Caregiver sign-in",htmlLogin+(env.SETUP_CODE&&actionOrigin===origin?passwordLogin:""));
       if(path==="/onboard") return page("Set up your caregiver passkey",htmlOnboard);
       if(path==="/setup"&&env.SETUP_CODE) return page("Private account setup",htmlSetup);
-      if(path==="/consent") return page("Connect an MCP client",'<p>Allow the client that started this request to read and log events for your shared profiles. Only allow a connection you just initiated.</p><form id="consent"><button value="yes">Allow</button><button value="no">Deny</button></form>');
+      if(path==="/consent") return page("Connect an MCP client",'<p>Allow the client that started this request to use Mina tools. Private profiles stay private until you grant read access separately. Only allow a connection you just initiated.</p><form id="consent"><button value="yes">Allow</button><button value="no">Deny</button></form>');
       if(path==="/manage"){
         const session=await auth.api.getSession({headers:request.headers});
         if(!session)return new Response(null,{status:302,headers:{"Cache-Control":"no-store",Location:"/sign-in"}});
