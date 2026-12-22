@@ -124,3 +124,9 @@ or with the wake-up time unknown. Approximate start/end times are marked as
 estimates; the dashboard counts estimated duration separately from known
 duration and excludes entries without a wake-up time. A duplicate start asks
 the agent to review the already-running timer instead of creating another.
+
+Infant length is a care event in the private browser log and on MCP-enabled
+profiles. Record the original unit (inches or centimeters) and source (home,
+clinic, or not recorded). The length chart shows recorded values from the last
+180 days, not percentiles. Existing opt-in MCP read grants on browser-only
+profiles do not include this new measurement.

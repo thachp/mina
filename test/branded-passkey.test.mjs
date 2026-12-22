@@ -113,6 +113,11 @@ test("Branded browser onboarding keeps the same passkey at the original issuer",
     await page.locator("#weight select[name=unit]").selectOption("kg",{timeout:3500});
     await page.getByRole("button",{name:"Save event"}).click();
     await page.getByText("Weight: 3.2 kg",{exact:true}).waitFor({timeout:3500});
+    await page.locator("#kind").selectOption("length");
+    await page.getByLabel("Length (cm)",{exact:true}).fill("50.8");
+    await page.getByLabel("Measured at",{exact:true}).selectOption("clinic");
+    await page.getByRole("button",{name:"Save event"}).click();
+    await page.getByText("Length: 50.8 cm · Clinic",{exact:true}).waitFor({timeout:3500});
     assert.equal(await page.locator('nav [aria-current="page"]').textContent(),"Care log");
     if(process.env.MINA_DASHBOARD_SCREENSHOT){
       await page.setViewportSize({width:390,height:844});
@@ -153,6 +158,10 @@ test("Branded browser onboarding keeps the same passkey at the original issuer",
     assert.match(await page.locator(".card").first().textContent(),/90 mL/);
     assert.match(await page.locator(".card").last().textContent(),/3.2 kg/);
     assert.match(await chart.locator("desc").textContent(),/3.2 kg/);
+    await page.getByRole("button",{name:"Length",exact:true}).click();
+    assert.match(await chart.locator("desc").textContent(),/50.8 cm, Clinic/);
+    await page.getByLabel("Units").selectOption("us");
+    assert.match(await chart.locator("desc").textContent(),/20 in, Clinic/);
     await page.getByLabel("Units").selectOption("us");
     await page.getByRole("button",{name:"Milk",exact:true}).click();
     assert.equal(await page.locator('nav [aria-current="page"]').textContent(),"Dashboard");

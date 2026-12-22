@@ -181,6 +181,11 @@ test("Cloudflare Worker: OAuth and MCP caregiver lifecycle",async()=>{
     assert.notEqual(first.isError,true,JSON.stringify(first));
     assert.deepEqual(await tool(caregiverToken,"log_event",ev),first);
     assert.equal((await tool(caregiverToken,"log_event",{...ev,event:{...ev.event,details:{...ev.event.details,consumedMl:60}}})).isError,true);
+    const lengthEntry={childId,idempotencyKey:randomUUID(),event:{kind:"length",occurredAt:"2026-12-16T18:00:00Z",details:{value:20,unit:"in",source:"clinic"}}};
+    assert.notEqual((await tool(apiToken,"log_event",lengthEntry,api)).isError,true);
+    const lengthQuery={childId,from:"2026-12-16T00:00:00Z",to:"2026-12-17T00:00:00Z",kind:"length"};
+    assert.deepEqual(JSON.parse((await tool(ownerApiToken,"query_events",lengthQuery,api)).content[0].text).events[0].details,{value:20,unit:"in",source:"clinic"});
+    assert.equal((await tool(outsiderApiToken,"query_events",lengthQuery,api)).isError,true);
     const editable={...ev,idempotencyKey:randomUUID(),event:{...ev.event,occurredAt:"2026-12-17T19:00:00Z"}};
     const posted=JSON.parse((await tool(caregiverToken,"log_event",editable)).content[0].text);
     const correction={childId,eventId:posted.eventId,expectedVersion:0,event:{...editable.event,details:{...editable.event.details,consumedMl:65}}};
@@ -251,6 +256,11 @@ test("Cloudflare Worker: OAuth and MCP caregiver lifecycle",async()=>{
     assert.ok((await check(await webPost("/log/connections",{childId},owner.cookie),200)).connections.some(c=>c.id===client.client_id&&c.enabled));
     const opted=await tool(ownerApiToken,"query_events",{...q,kind:undefined},api);
     assert.notEqual(opted.isError,true,JSON.stringify(opted));
+    assert.equal(JSON.parse((await tool(ownerApiToken,"query_events",lengthQuery,api)).content[0].text).events.length,0,"Existing opt-ins did not include length");
+    const privateLength={...lengthEntry,childId,idempotencyKey:randomUUID()};
+    await check(await webPost("/log/record",privateLength,owner.cookie),201);
+    assert.equal((await check(await webPost("/log/query",lengthQuery,owner.cookie),200)).events.length,2);
+    assert.equal(JSON.parse((await tool(ownerApiToken,"query_events",lengthQuery,api)).content[0].text).events.length,0);
     assert.equal((await tool(ownerApiToken,"edit_event",{...correction,eventId:written.eventId},api)).isError,true,"An opted-in browser-only profile remains read-only");
     assert.equal(JSON.parse(opted.content[0].text).events.length,5);
     assert.ok(JSON.parse((await tool(ownerApiToken,"list_children",{},api)).content[0].text).some(c=>c.id===childId));

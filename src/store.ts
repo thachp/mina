@@ -10,12 +10,16 @@ const drink = z.object({
   kcalPerFluidOz: z.number().positive().max(100).optional(),
 }).strict().refine(d => (d.consumedMl === undefined) === (d.certainty === "unknown"), "Set consumed amount only if measured or estimated")
   .refine(d => d.offeredMl == null || d.consumedMl == null || d.consumedMl <= d.offeredMl, "Consumed cannot exceed offered");
+export const lengthMeasurement=z.object({
+  value:z.number().positive(),unit:z.enum(["in","cm"]),source:z.enum(["home","clinic","unknown"]).default("unknown"),
+}).strict().refine(d=>d.value*(d.unit==="in"?2.54:1)<=300,"Length is outside the supported range");
 const time = { occurredAt: instant };
 const careEvent=z.discriminatedUnion("kind", [
     z.object({...time,kind:z.literal("feeding"),details:drink}).strict(),
     z.object({...time,kind:z.literal("diaper"),details:z.object({type:z.enum(["wet","soiled","both"])}).strict()}).strict(),
     z.object({...time,kind:z.literal("sleep"),details:z.object({endedAt:instant.optional(),startEstimated:z.boolean().optional(),endEstimated:z.boolean().optional()}).strict().refine(d=>!d.endEstimated||!!d.endedAt,"An estimated end requires a time")}).strict(),
     z.object({...time,kind:z.literal("weight"),details:z.object({value:z.number().positive().max(500),unit:z.enum(["kg","lb","oz"])}).strict()}).strict(),
+    z.object({...time,kind:z.literal("length"),details:lengthMeasurement}).strict(),
     z.object({...time,kind:z.literal("observation"),details:z.object({note:z.string().trim().min(1).max(500)}).strict()}).strict(),
   ]);
 const validSleep=({event:e}:{event:z.infer<typeof careEvent>})=>e.kind!=="sleep"||!e.details.endedAt||e.details.endedAt>e.occurredAt;
@@ -25,7 +29,7 @@ export const mcpEventInput=eventInput.safeExtend({attachImage:z.boolean().option
 export const photoInput=z.object({eventId:uuid}).strict();
 export const queryInput = z.object({
   childId:uuid, from:instant, to:instant,
-  kind:z.enum(["feeding","diaper","sleep","weight","observation"]).optional(),
+  kind:z.enum(["feeding","diaper","sleep","weight","length","observation"]).optional(),
   cursor:z.object({at:instant,id:uuid}).strict().optional(),
   limit:z.number().int().min(1).max(100).default(50),
 }).strict().refine(q => Date.parse(q.to) > Date.parse(q.from) && Date.parse(q.to)-Date.parse(q.from) <= 93*86400000, "Choose a date range of at most 93 days");

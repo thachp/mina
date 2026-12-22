@@ -103,7 +103,7 @@ function handlerFor(db: D1Database,actor: string,connection: string,web:string){
   return createMcpHandler(()=>{
     const server=new McpServer({name:"Caregiver tracker",version:"0.1.0"});
     server.registerTool("list_children",{description:"List profiles available to the signed-in caregiver.",annotations:{readOnlyHint:true,openWorldHint:false}},()=>toolResult(t.list()));
-    server.registerTool("log_event",{description:"Log one explicitly requested caregiver event. For a missed nap, use only reported times, mark approximate times with startEstimated or endEstimated, and omit unknown end times. Resolve local times against the profile time zone; ask when ambiguous. Reuse the UUID on retries.",inputSchema:connection?mcpEventInput:eventInput,annotations:{readOnlyHint:false,destructiveHint:false,idempotentHint:true,openWorldHint:false}},x=>{
+    server.registerTool("log_event",{description:"Log one explicitly requested caregiver event. For infant length use inches or centimeters and record whether it was measured at home, at the clinic, or unknown. For a missed nap, use only reported times, mark approximate times with startEstimated or endEstimated, and omit unknown end times. Resolve local times against the profile time zone; ask when ambiguous. Reuse the UUID on retries.",inputSchema:connection?mcpEventInput:eventInput,annotations:{readOnlyHint:false,destructiveHint:false,idempotentHint:true,openWorldHint:false}},x=>{
       const {attachImage,...entry}=x as typeof x & {attachImage?:boolean};
       return toolResult(t.log(entry).then(result=>attachImage&&connection?{...result,uploadUrl:new URL("/log/attach/"+result.eventId,web).href,photoAttached:false}:result));
     });

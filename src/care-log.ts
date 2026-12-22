@@ -15,7 +15,7 @@ const html='<!doctype html><html lang="en"><meta charset="utf-8"><meta name="vie
 '<details id="mcp" hidden><summary>MCP read access</summary><p>Allow one of your connected apps to read feeding, diaper, sleep and weight records. It can keep copies of what it reads even if you turn access off. This does not grant access to other caregivers or let the app log changes.</p><form id="mcp-access"><label>Connected app <select id="mcp-connection" required></select></label><p id="mcp-state"></p><label id="mcp-confirm" hidden><input id="mcp-confirm-ok" type="checkbox"> I want this app to read this profile’s records.</label><button id="mcp-save">Allow read access</button></form></details>'+
 '<p id="status" role="status"></p></section>'+
 '<section id="entry" hidden aria-labelledby="entry-heading"><h2 id="entry-heading">Log an event</h2><form id="record">'+
-'<label>Event <select id="kind" name="kind" aria-label="Event"><option value="feeding">Feeding</option><option value="diaper">Diaper</option><option value="sleep">Sleep</option><option value="weight">Weight</option></select></label>'+
+'<label>Event <select id="kind" name="kind" aria-label="Event"><option value="feeding">Feeding</option><option value="diaper">Diaper</option><option value="sleep">Sleep</option><option value="weight">Weight</option><option value="length">Length</option></select></label>'+
 '<label>When (optional, uses this device’s time zone) <input name="occurredAt" type="datetime-local"></label><p class="help">Leave blank for now.</p>'+
 '<fieldset id="feeding"><legend>Feeding amounts</legend><label><span id="offered-label">Offered (fl oz, optional)</span><input name="offeredMl" type="number" inputmode="decimal" min="0.1" step="any" max="10000"></label>'+
 '<label><span id="drank-label">Drank (fl oz, optional)</span><input name="consumedMl" type="number" inputmode="decimal" min="0" step="any" max="10000"></label>'+
@@ -23,6 +23,7 @@ const html='<!doctype html><html lang="en"><meta charset="utf-8"><meta name="vie
 '<fieldset id="diaper" hidden disabled><legend>Diaper</legend><label>Type <select name="type"><option value="wet">Wet</option><option value="soiled">Soiled</option><option value="both">Both</option></select></label></fieldset>'+
 '<fieldset id="sleep" hidden disabled><legend>Sleep</legend><label>Ended at (optional, device’s time zone) <input name="endedAt" type="datetime-local"></label><label><input name="startEstimated" type="checkbox"> Start time is approximate</label><label><input name="endEstimated" type="checkbox"> Wake-up time is approximate</label></fieldset>'+
 '<fieldset id="weight" hidden disabled><legend>Weight</legend><label>Value <input name="value" type="number" inputmode="decimal" min="0.01" step="any" max="500" required></label><label>Unit <select name="unit"><option>lb</option><option>oz</option><option>kg</option></select></label></fieldset>'+
+ '<fieldset id="length" hidden disabled><legend>Length</legend><label><span id="length-label">Length (in)</span><input name="lengthValue" type="number" inputmode="decimal" min="0.01" step="any" max="118.12" required></label><label>Measured at <select name="lengthSource" aria-label="Measured at"><option value="unknown">Not recorded</option><option value="home">Home</option><option value="clinic">Clinic</option></select></label></fieldset>'+
 '<button>Save event</button></form><p id="entry-status" role="status"></p></section>'+
 '<section id="timeline" hidden aria-labelledby="timeline-heading"><h2 id="timeline-heading">Recent entries</h2><p id="timezone"></p><p id="photo-status" role="status"></p><ol id="events"></ol><button type="button" id="more" hidden>Show older entries</button></section><p class="care-footer"><button type="button" id="signout">Sign out</button></p>'+
 '</main>'+footer(true)+'</body></html>';
@@ -94,7 +95,7 @@ function photoControls(e,refresh){
 const js=carePreferencesJs+photoJs+`
 const $=id=>document.getElementById(id);
 const profile=$("profile"), status=$("status"), events=$("events");
-const kinds=["feeding","diaper","sleep","weight"];
+const kinds=["feeding","diaper","sleep","weight","length"];
 const units=$("care-units"),record=$("record");
 const preferredUnits=()=>prefs.units()==="metric"?"metric":"us";
 let unitMode=preferredUnits();
@@ -112,6 +113,10 @@ function updateUnits(next,convert=false){
     }
     setInput(weightValue,weightFromKg(weightToKg(weightValue.valueAsNumber,previousWeight),selectedWeight));
   }
+  const lengthField=record.elements.lengthValue;
+  if(convert&&next!==unitMode)setInput(lengthField,lengthDisplay(lengthField.valueAsNumber,unitMode==="metric"?"cm":"in",metric?"cm":"in"));
+  $("length-label").textContent=metric?"Length (cm)":"Length (in)";
+  lengthField.max=metric?"300":String(300/2.54);
   unitMode=next;
   record.elements.unit.replaceChildren(...(metric?["kg"]:["lb","oz"]).map(u=>new Option(u,u)));
   record.elements.unit.value=selectedWeight;
@@ -144,6 +149,7 @@ function describe(e){
   if(e.kind==="diaper")return "Diaper: "+d.type;
   if(e.kind==="sleep")return "Sleep: "+(d.endedAt?"end recorded":"wake-up time unknown")+(d.startEstimated||d.endEstimated?" (estimated time)":"");
   if(e.kind==="weight")return "Weight: "+weightText(d.value,d.unit,unitMode);
+  if(e.kind==="length")return "Length: "+lengthText(d.value,d.unit,unitMode)+" · "+lengthSourceText(d.source);
   return "Observation";
 }
 function editControls(e,p){
@@ -161,7 +167,7 @@ function editControls(e,p){
     label.append(input);form.append(label);return input;
   }
   field("occurredAt","When (this device’s time zone)",local(e.occurredAt),"datetime-local").required=true;
-  const volume=originMode==="metric"?"mL":"fl oz",weightUnit=originMode==="metric"?"kg":"lb";
+  const volume=originMode==="metric"?"mL":"fl oz",weightUnit=originMode==="metric"?"kg":"lb",lengthUnit=originMode==="metric"?"cm":"in";
   const shown=v=>v==null?"":originMode==="metric"?v:Number((v/milliLitersPerFluidOunce).toFixed(6));
   if(e.kind==="feeding"){
     field("offeredMl","Offered ("+volume+")",shown(base.offeredMl),"number");
@@ -176,6 +182,10 @@ function editControls(e,p){
     }
   }
   if(e.kind==="weight")field("value","Weight ("+weightUnit+")",Number(weightFromKg(weightToKg(base.value,base.unit),weightUnit).toFixed(6)),"number").required=true;
+  if(e.kind==="length"){
+    field("value","Length ("+lengthUnit+")",Number(lengthDisplay(base.value,base.unit,lengthUnit).toFixed(6)),"number").required=true;
+    field("source","Measured at",base.source??"unknown",undefined,[["home","Home"],["clinic","Clinic"],["unknown","Not recorded"]]);
+  }
   const actions=document.createElement("div"),save=document.createElement("button"),cancel=document.createElement("button");
   actions.className="edit-actions";save.textContent="Save correction";cancel.type="button";cancel.textContent="Cancel";cancel.addEventListener("click",()=>{for(const f of Object.values(fields)){if(f.input.type==="checkbox")f.input.checked=f.checked;else f.input.value=f.initial;}menu.open=false;});
   actions.append(save,cancel);form.append(actions,status);
@@ -197,6 +207,10 @@ function editControls(e,p){
       if(!details.endedAt||fields.endEstimated.input.checked!==!!base.endEstimated)details.endEstimated=details.endedAt&&fields.endEstimated.input.checked?true:undefined;
     }
     if(e.kind==="weight"&&changed("value")){details.value=Number(val("value"));details.unit=weightUnit;}
+    if(e.kind==="length"){
+      if(changed("value")){details.value=Number(val("value"));details.unit=lengthUnit;}
+      if(changed("source"))details.source=val("source");
+    }
     save.disabled=true;status.textContent="";
     try{
       const r=await run("edit",{childId:p.id,eventId:e.id,expectedVersion:e.version,event:{kind:e.kind,occurredAt:changed("occurredAt")?times("occurredAt"):e.occurredAt,details}});
@@ -298,6 +312,7 @@ bind($("record"),async d=>{
     if(kind==="diaper")details={type:d.get("type")};
     if(kind==="sleep")details={endedAt:d.get("endedAt")?new Date(d.get("endedAt")).toISOString():undefined,startEstimated:d.has("startEstimated")||undefined,endEstimated:d.has("endEstimated")&&d.get("endedAt")?true:undefined};
     if(kind==="weight")details={value:num("value"),unit:d.get("unit")};
+    if(kind==="length")details={value:num("lengthValue"),unit:unitMode==="metric"?"cm":"in",source:d.get("lengthSource")};
     pending={fingerprint,input:{childId:p.id,idempotencyKey:crypto.randomUUID(),event:{kind,occurredAt:d.get("occurredAt")?new Date(d.get("occurredAt")).toISOString():new Date().toISOString(),details}}};
   }
   await run("record",pending.input);pending=null;
@@ -381,7 +396,7 @@ export async function careLog(request:Request,db:D1Database,getActor:()=>Promise
   if(path==="/log/create")return json(await t.create(input),201);
   if(path==="/log/edit")return json(await t.edit(input));
   if(path==="/log/record"){
-    if(!["feeding","diaper","sleep","weight"].includes(input?.event?.kind))throw new Failure(400,"Choose a supported event.");
+    if(!["feeding","diaper","sleep","weight","length"].includes(input?.event?.kind))throw new Failure(400,"Choose a supported event.");
     return json(await t.log(input),201);
   }
   return json(await t.query(input));
