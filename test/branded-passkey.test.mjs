@@ -82,17 +82,18 @@ test("Branded browser onboarding keeps the same passkey at the original issuer",
 
     async function action(name,target=page){
       if(await target.locator("#manage-dialog").getAttribute("open")!==null)await target.getByRole("button",{name:"Close dialog"}).click();
-      await target.locator("#manage-actions summary").click();
-      await target.locator("#manage-actions").getByRole("button",{name,exact:true}).click();
+      await target.locator("#account-menu summary").click();
+      await target.locator("#account-menu").getByRole("link",{name,exact:true}).click();
     }
     assert.equal(await page.locator("[data-manage-panel]:visible").count(),0);
+    assert.equal(await page.locator("#manage-actions").count(),0);
     assert.equal(await page.getByRole("navigation",{name:"Main"}).getByRole("link").count(),2);
     await page.locator("#account-menu summary").focus();await page.keyboard.press("Enter");
     assert.ok(await page.getByRole("navigation",{name:"Account"}).getByRole("link",{name:"Manage"}).isVisible());
     if(process.env.MINA_DASHBOARD_SCREENSHOT)await page.screenshot({path:process.env.MINA_DASHBOARD_SCREENSHOT+"-avatar-desktop.png"});
     await page.keyboard.press("Escape");assert.equal(await page.locator("#account-menu").getAttribute("open"),null);
     if(process.env.MINA_DASHBOARD_SCREENSHOT){
-      await page.locator("#manage-actions summary").click();
+      await page.locator("#account-menu summary").click();
       await page.screenshot({path:process.env.MINA_DASHBOARD_SCREENSHOT+"-actions-open.png"});
       await page.keyboard.press("Escape");
     }
@@ -102,7 +103,7 @@ test("Branded browser onboarding keeps the same passkey at the original issuer",
     assert.ok(await page.evaluate(()=>document.activeElement.closest("#manage-dialog")!==null));
     await page.keyboard.press("Escape");
     assert.equal(await page.locator("#manage-dialog").getAttribute("open"),null);
-    assert.ok(await page.evaluate(()=>document.activeElement===document.querySelector("#manage-actions summary")));
+    assert.ok(await page.evaluate(()=>document.activeElement===document.querySelector("#account-menu summary")));
     await action("New profile");
     if(process.env.MINA_DASHBOARD_SCREENSHOT)await page.screenshot({path:process.env.MINA_DASHBOARD_SCREENSHOT+"-modal-desktop.png"});
     assert.equal(await page.locator("[data-manage-panel]:visible").count(),1);
@@ -257,7 +258,7 @@ test("Branded browser onboarding keeps the same passkey at the original issuer",
       await page.locator("#account-menu summary").click();
       await page.screenshot({path:process.env.MINA_DASHBOARD_SCREENSHOT+"-avatar-mobile.png"});
       await page.keyboard.press("Escape");
-      await page.locator("#manage-actions summary").click();
+      await page.locator("#account-menu summary").click();
       await page.screenshot({path:process.env.MINA_DASHBOARD_SCREENSHOT+"-actions-mobile.png"});
       await page.keyboard.press("Escape");
       await action("Archived profiles");
@@ -266,11 +267,11 @@ test("Branded browser onboarding keeps the same passkey at the original issuer",
     await page.getByLabel("Restore access to this profile").check();
     await page.getByRole("button",{name:"Restore profile"}).click();
     await page.getByText("Profile restored",{exact:true}).waitFor({timeout:3500});
-    await page.locator("#manage-actions summary").click();
-    await page.waitForFunction(()=>document.querySelector('[data-manage-action="archive"]').disabled);
-    assert.ok(await page.getByRole("button",{name:"Archived profiles",exact:true}).isDisabled());
+    await page.locator("#account-menu summary").click();
+    await page.waitForFunction(()=>document.querySelector('[data-manage-action="archive"]').getAttribute("aria-disabled")==="true");
+    assert.ok(await page.getByRole("link",{name:"Archived profiles",exact:true}).isDisabled());
     await page.keyboard.press("Escape");
-    assert.equal(await page.locator("#manage-actions").getAttribute("open"),null);
+    assert.equal(await page.locator("#account-menu").getAttribute("open"),null);
     await page.goto(branded+"/log");
     await page.getByText("Feeding: 0 fl oz drank; 3.04 fl oz offered",{exact:true}).waitFor({timeout:3500});
     assert.equal(await page.getByRole("button",{name:"Sign out"}).count(),0);
@@ -285,9 +286,16 @@ test("Branded browser onboarding keeps the same passkey at the original issuer",
     await page.locator("#account-menu summary").click();
     await page.getByRole("button",{name:"Sign out"}).click();
     await page.waitForURL(branded+"/sign-in",{timeout:4000});
+    await page.goto(branded+"/");
+    await page.waitForURL(branded+"/sign-in#dashboard",{timeout:5000});
     await page.getByRole("button",{name:"Sign in with a passkey"}).click();
     await page.waitForURL(branded+"/dashboard",{timeout:5000});
     await page.getByRole("heading",{name:"Care dashboard",exact:true}).waitFor({timeout:3500});
+    await page.goto(branded+"/");await page.waitForURL(branded+"/dashboard",{timeout:3500});
+    await page.locator("#account-menu summary").click();
+    await page.locator("#account-menu").getByRole("link",{name:"New profile",exact:true}).click();
+    await page.getByRole("dialog",{name:"New profile"}).waitFor({timeout:3500});
+    await page.keyboard.press("Escape");
     await page.goto(branded+"/log");
     assert.equal(await page.getByRole("button",{name:"Sign out"}).count(),0);
     await page.locator("#account-menu summary").click();
