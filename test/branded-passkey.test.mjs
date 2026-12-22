@@ -31,7 +31,7 @@ test("Branded browser onboarding keeps the same passkey at the original issuer",
       BASE_URL:canonical,MCP_PUBLIC_ORIGIN:branded,BETTER_AUTH_SECRET:randomBytes(32).toString("hex"),SETUP_CODE:setup
     }}));
     const db=await mf.getD1Database("DB");
-    for(const file of ["0001_auth.sql","0002_events.sql","0003_account_enrollment.sql","0004_email_enrollment.sql","0005_web_only_profiles.sql","0006_profile_mcp_read_access.sql"]){
+    for(const file of ["0001_auth.sql","0002_events.sql","0003_account_enrollment.sql","0004_email_enrollment.sql","0005_web_only_profiles.sql","0006_profile_mcp_read_access.sql","0007_archived_profiles.sql"]){
       const sql=await readFile(new URL("../migrations/"+file,import.meta.url),"utf8");
       for(const stmt of sql.trim().split(/;\s*(?=create |alter |$)/i).filter(x=>x.trim())) await db.prepare(stmt).run();
     }
@@ -96,6 +96,14 @@ test("Branded browser onboarding keeps the same passkey at the original issuer",
     await page.getByLabel("Offered (mL, optional)",{exact:true}).fill("90");
     await page.getByLabel("Drank (mL, optional)",{exact:true}).fill("0");
     await page.getByRole("button",{name:"Save event"}).click();
+    await page.getByText("Feeding: 0 mL drank; 90 mL offered",{exact:true}).waitFor({timeout:3500});
+    await db.prepare("UPDATE child SET archived_at=? WHERE label=?").bind(new Date().toISOString(),"Synthetic branded profile").run();
+    await page.goto(branded+"/manage#archived-profiles");
+    await page.getByRole("heading",{name:"Archived profiles"}).waitFor({timeout:3500});
+    await page.getByLabel("Restore access to this profile").check();
+    await page.getByRole("button",{name:"Restore profile"}).click();
+    await page.getByText("Profile restored",{exact:true}).waitFor({timeout:3500});
+    await page.goto(branded+"/log");
     await page.getByText("Feeding: 0 mL drank; 90 mL offered",{exact:true}).waitFor({timeout:3500});
     await page.getByRole("button",{name:"Sign out"}).click();
     await page.waitForURL(branded+"/sign-in",{timeout:4000});

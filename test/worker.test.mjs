@@ -13,7 +13,7 @@ test("Cloudflare Worker: OAuth and MCP caregiver lifecycle",async()=>{
   const mf=new Miniflare(convertV4MiniflareOptions({modules:true,script:outputFiles[0].text,d1Databases:["DB"],compatibilityDate:"2026-12-17",compatibilityFlags:["nodejs_compat"],bindings:{BASE_URL:base,BETTER_AUTH_SECRET:randomBytes(32).toString("hex"),SETUP_CODE:setup,ALLOW_DCR:"true",MCP_PUBLIC_ORIGIN:branded,MCP_API_ORIGIN:api,ALLOWED_MCP_CALLBACKS:"https://client.example.test/callback"}}));
   try{
     const db=await mf.getD1Database("DB");
-    for(const file of ["0001_auth.sql","0002_events.sql","0003_account_enrollment.sql","0004_email_enrollment.sql","0005_web_only_profiles.sql","0006_profile_mcp_read_access.sql"]){
+    for(const file of ["0001_auth.sql","0002_events.sql","0003_account_enrollment.sql","0004_email_enrollment.sql","0005_web_only_profiles.sql","0006_profile_mcp_read_access.sql","0007_archived_profiles.sql"]){
       const sql=await readFile(new URL("../migrations/"+file,import.meta.url),"utf8");
       for(const stmt of sql.trim().split(/;\s*(?=create |alter |$)/i).filter(x=>x.trim())) await db.prepare(stmt).run();
     }
@@ -102,8 +102,8 @@ test("Cloudflare Worker: OAuth and MCP caregiver lifecycle",async()=>{
       return JSON.parse(body.startsWith("event:")||body.startsWith("data:")?body.split("\n").find(x=>x.startsWith("data: ")).slice(6):body).result;
     }
     const currentTools=await (await rpc(ownerApiToken,"tools/list",undefined,api)).text();
-    for(const name of ["create_profile","invite_caregiver","accept_invite"]) assert.match(currentTools,new RegExp(name));
-    assert.doesNotMatch(await (await rpc(ownerToken,"tools/list")).text(),/create_profile|invite_caregiver|accept_invite/);
+    for(const name of ["create_profile","invite_caregiver","accept_invite","archive_profile"]) assert.match(currentTools,new RegExp(name));
+    assert.doesNotMatch(await (await rpc(ownerToken,"tools/list")).text(),/create_profile|invite_caregiver|accept_invite|archive_profile/);
     const created=await tool(ownerApiToken,"create_profile",{label:"Synthetic MCP-created profile",timezone:"America/Los_Angeles"},api);
     assert.notEqual(created.isError,true,JSON.stringify(created));
     const {childId:privateId,visibility}=JSON.parse(created.content[0].text);
@@ -209,5 +209,36 @@ test("Cloudflare Worker: OAuth and MCP caregiver lifecycle",async()=>{
     await check(await webPost("/log/query",fullQuery,caregiver.cookie),403);
     assert.equal((await tool(ownerApiToken,"query_events",fullQuery,api)).isError,true);
     assert.ok(!JSON.parse((await tool(ownerApiToken,"list_children",{},api)).content[0].text).some(c=>c.id===childId));
+    const privateRecord={...webEv,childId:privateId,idempotencyKey:randomUUID()};
+    const privateQuery={...q,childId:privateId};
+    await check(await webPost("/log/record",privateRecord,caregiver.cookie),201);
+    const beforeArchive=await check(await webPost("/log/query",privateQuery,caregiver.cookie),200);
+    const {code:pendingCode}=await check(await post("/manage/children/"+privateId+"/invite",{accountId:outsider.id},owner.cookie),200);
+    await check(await webPost("/log/mcp-access",{...optIn,childId:privateId},owner.cookie),200);
+    assert.notEqual((await tool(ownerApiToken,"query_events",privateQuery,api)).isError,true);
+    const archiveArgs={childId:privateId,confirmed:true};
+    assert.equal((await tool(apiToken,"archive_profile",archiveArgs,api)).isError,true);
+    assert.equal((await tool(ownerApiToken,"archive_profile",{childId:privateId},api)).isError,true);
+    const archived=await tool(ownerApiToken,"archive_profile",archiveArgs,api);
+    assert.notEqual(archived.isError,true,JSON.stringify(archived));
+    assert.deepEqual(await tool(ownerApiToken,"archive_profile",archiveArgs,api),archived);
+    const afterArchive=await check(await fetch("/manage/me",{headers:{cookie:owner.cookie}}),200);
+    assert.ok(!afterArchive.children.some(c=>c.id===privateId));
+    assert.ok(afterArchive.archivedProfiles.some(c=>c.id===privateId));
+    assert.ok(!(await check(await fetch("/manage/me",{headers:{cookie:caregiver.cookie}}),200)).archivedProfiles.some(c=>c.id===privateId));
+    assert.ok(!(await check(await webPost("/log/profiles",{},owner.cookie),200)).profiles.some(c=>c.id===privateId));
+    await check(await webPost("/log/query",privateQuery,owner.cookie),403);
+    await check(await webPost("/log/query",privateQuery,caregiver.cookie),403);
+    await check(await webPost("/log/record",{...privateRecord,idempotencyKey:randomUUID()},owner.cookie),403);
+    await check(await webPost("/log/mcp-access",{...optIn,childId:privateId},owner.cookie),403);
+    assert.equal((await tool(ownerApiToken,"query_events",privateQuery,api)).isError,true);
+    assert.ok(!JSON.parse((await tool(ownerApiToken,"list_children",{},api)).content[0].text).some(c=>c.id===privateId));
+    await check(await post("/manage/children/"+privateId+"/invite",{accountId:outsider.id},owner.cookie),403);
+    assert.equal((await tool(outsiderApiToken,"accept_invite",{code:pendingCode},api)).isError,true);
+    await check(await post("/manage/restore",archiveArgs,caregiver.cookie),403);
+    await check(await post("/manage/restore",archiveArgs,owner.cookie),200);
+    assert.deepEqual(await check(await webPost("/log/query",privateQuery,caregiver.cookie),200),beforeArchive);
+    assert.equal((await tool(ownerApiToken,"query_events",privateQuery,api)).isError,true);
+    assert.equal((await tool(outsiderApiToken,"accept_invite",{code:pendingCode},api)).isError,true);
   } finally{await mf.dispose();}
 });

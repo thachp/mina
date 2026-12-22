@@ -8,7 +8,7 @@ import {oauthProviderAuthServerMetadata} from "@better-auth/oauth-provider";
 import {createMcpHandler,McpServer} from "@modelcontextprotocol/server";
 import {D1Dialect} from "kysely-d1";
 import {ZodError} from "zod";
-import {tracker,eventInput,queryInput,profileInput,inviteInput,acceptInput,Failure} from "./store.ts";
+import {tracker,eventInput,queryInput,profileInput,inviteInput,archiveInput,acceptInput,Failure} from "./store.ts";
 import {careLog} from "./care-log.ts";
 
 interface Env extends EmailInviteEnv {
@@ -103,6 +103,7 @@ function handlerFor(db: D1Database,actor: string,connection: string,web:string){
       const privateProfiles=tracker(db,actor,"web");
       server.registerTool("create_profile",{description:"Only on explicit request, create a private browser-only profile under this caregiver account. Ask for a label and IANA time zone; do not guess. The app does not get access to the profile or its records. Do not retry automatically.",inputSchema:profileInput,annotations:{readOnlyHint:false,destructiveHint:false,idempotentHint:false,openWorldHint:false}},x=>toolResult(privateProfiles.create(x).then(({childId})=>({childId,visibility:"web-only",manageUrl:new URL("/manage",web).href}))));
       server.registerTool("invite_caregiver",{description:"Prepare an owner-only invite review link using the recipient's exact Mina Account ID and profile ID (from Manage). The owner must review and generate the code in Mina. This tool sends nothing, creates no invitation, and grants no access.",inputSchema:inviteInput,annotations:{readOnlyHint:true,openWorldHint:false}},x=>toolResult(t.prepareInvite(x,web)));
+      server.registerTool("archive_profile",{description:"Only after the owner explicitly confirms the exact profile, hide it from browser and MCP access without deleting its records. This cancels pending caregiver invitations and removes per-app MCP read permissions. Existing caregivers regain access upon restoration in Manage. Do not infer confirmation.",inputSchema:archiveInput,annotations:{readOnlyHint:false,destructiveHint:true,idempotentHint:true,openWorldHint:false}},x=>toolResult(t.archive(x).then(result=>({...result,restoreUrl:new URL("/manage#archived-profiles",web).href}))));
       server.registerTool("accept_invite",{description:"Only on explicit request, accept a one-time caregiver invite addressed to the signed-in Mina account. Use the exact invite code; never repeat it back. This does not enable MCP record access on a private browser profile.",inputSchema:acceptInput,annotations:{readOnlyHint:false,destructiveHint:false,idempotentHint:false,openWorldHint:false}},x=>toolResult(t.accept(x).then(()=>({accepted:true,careLogUrl:new URL("/log",web).href}))));
     }
     return server;
@@ -119,15 +120,16 @@ const passwordLogin='<form id="login"><label>Email <input name="email" type="ema
 const htmlLogin='<p>Use your existing Mina passkey. If this is your first visit, open your private account invitation first.</p><form id="passkey-login"><button>Sign in with a passkey</button></form>';
 const htmlSetup='<form id="setup"><label>Name <input name="name" required></label><br><label>Email <input name="email" type="email" required></label><br><label>Password <input name="password" type="password" required minlength="12"></label><br><label>Setup code <input name="setupCode" type="password" required></label><br><button>Create account</button></form>';
 const htmlOnboard='<p>Use this private invitation to set up a passkey. The profile owner will confirm sharing separately.</p><form id="onboard"><button>Create passkey</button></form>';
-const htmlManage='<p>Share your Account ID with the profile owner so they can invite you.</p><pre id="state"></pre><form id="enrollment"><button>Create private account link</button></form><form id="child"><h2>New profile</h2><label>Profile label <input name="label" required maxlength="60"></label><br><label>Time zone <input name="timezone" value="America/Los_Angeles" required></label><br><button>Create profile</button></form><form id="invite"><h2>Invite caregiver</h2><p id="invite-review" hidden>Review the profile ID and recipient Account ID below before generating a private code. Nothing has been sent.</p><label>Profile ID <input name="childId" required></label><br><label>Caregiver account ID <input name="accountId" required></label><br><button>Generate private invite code</button></form><form id="accept"><h2>Accept invite</h2><label>Invite code <input name="code" required></label><br><button>Accept</button></form><form id="revoke"><h2>Remove caregiver</h2><label>Profile ID <input name="childId" required></label><br><label>Caregiver account ID <input name="accountId" required></label><br><button>Revoke access</button></form>';
+const htmlManage='<p>Share your Account ID with the profile owner so they can invite you.</p><pre id="state"></pre><form id="enrollment"><button>Create private account link</button></form><form id="child"><h2>New profile</h2><label>Profile label <input name="label" required maxlength="60"></label><br><label>Time zone <input name="timezone" value="America/Los_Angeles" required></label><br><button>Create profile</button></form><form id="invite"><h2>Invite caregiver</h2><p id="invite-review" hidden>Review the profile ID and recipient Account ID below before generating a private code. Nothing has been sent.</p><label>Profile ID <input name="childId" required></label><br><label>Caregiver account ID <input name="accountId" required></label><br><button>Generate private invite code</button></form><form id="accept"><h2>Accept invite</h2><label>Invite code <input name="code" required></label><br><button>Accept</button></form><section id="archived-profiles" hidden><h2>Archived profiles</h2><form id="restore"><label>Archived profile <select id="archived-choice" name="childId" required></select></label><p>Restoring brings back access for existing caregivers. Private profiles must grant app access again separately.</p><label><input type="checkbox" name="confirmed" required> Restore access to this profile</label><br><button>Restore profile</button></form></section><form id="revoke"><h2>Remove caregiver</h2><label>Profile ID <input name="childId" required></label><br><label>Caregiver account ID <input name="accountId" required></label><br><button>Revoke access</button></form>';
 const ui=`
 const status=document.querySelector("#status");
 const call=async(path,data)=>{const r=await fetch(path,data===undefined?{}:{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(data)});const b=await r.json();if(!r.ok)throw Error(b.error||b.message||"Request failed");return b;};
-const refresh=async()=>{const el=document.querySelector("#state");if(el){const b=await call("/manage/me");el.textContent="Your account ID: "+b.accountId+"\\n"+b.children.map(c=>c.label+" ("+c.role+"): "+c.id).join("\\n");}};
+const refresh=async()=>{const el=document.querySelector("#state");if(el){const b=await call("/manage/me");const select=document.querySelector("#archived-choice");select.replaceChildren(...b.archivedProfiles.map(p=>new Option(p.label,p.id)));document.querySelector("#archived-profiles").hidden=!b.archivedProfiles.length;if(b.archivedProfiles.length&&location.hash==="#archived-profiles")document.querySelector("#archived-profiles").scrollIntoView();el.textContent="Your account ID: "+b.accountId+"\\n"+b.children.map(c=>c.label+" ("+c.role+"): "+c.id).join("\\n");}};
 const bind=(id,fn)=>document.getElementById(id)?.addEventListener("submit",async e=>{e.preventDefault();try{await fn(Object.fromEntries(new FormData(e.target)),e.submitter);await refresh();}catch(err){status.textContent=err.message;}});
 const oauth_query=location.search.slice(1);
-const inviteReviewHash=(()=>{
+const manageReturnHash=(()=>{
   if(location.pathname!=="/sign-in"||oauth_query)return "";
+  if(location.hash==="#archived-profiles")return location.hash;
   const p=new URLSearchParams(location.hash.slice(1));
   return p.has("inviteProfile")&&p.has("inviteAccount")?location.hash:"";
 })();
@@ -178,7 +180,7 @@ bind("passkey-login",async ()=>{
   if(!credential) throw Error("Passkey sign-in was cancelled.");
   const b=await call("/api/auth/passkey/verify-authentication",{response:credential.toJSON(),...(oauth_query?{oauth_query}:{})});
   if(oauth_query&&!b.url) throw Error("Start the MCP connection again.");
-  location.assign(b.url||"/manage"+inviteReviewHash);
+  location.assign(b.url||"/manage"+manageReturnHash);
 });
 bind("email-invite",async ()=>{
   const button=document.querySelector("#email-invite button");
@@ -194,12 +196,13 @@ bind("enrollment",async ()=>{
   link.textContent=link.href;
   status.replaceChildren("Share this 30-minute link privately. It creates an account, not profile access: ",link);
 });
-bind("login",async d=>{const b=await call("/api/auth/sign-in/email",{...d,...(oauth_query?{oauth_query}:{})});location.assign(b.url||"/manage"+inviteReviewHash);});
+bind("login",async d=>{const b=await call("/api/auth/sign-in/email",{...d,...(oauth_query?{oauth_query}:{})});location.assign(b.url||"/manage"+manageReturnHash);});
 bind("setup",async d=>{await call("/signup",d);location.assign("/manage");});
 bind("consent",async (_,button)=>{const b=await call("/api/auth/oauth2/consent",{accept:button.value==="yes",oauth_query});if(!b.url)throw Error("No authorization redirect");location.assign(b.url);});
 bind("child",async d=>{await call("/manage/children",d);status.textContent="Profile created";});
 bind("invite",async ({childId,...d})=>{const b=await call("/manage/children/"+encodeURIComponent(childId)+"/invite",d);status.textContent="Share this code privately: "+b.code;});
 bind("accept",async d=>{await call("/manage/accept",d);status.textContent="Invite accepted";});
+bind("restore",async ({childId,confirmed})=>{await call("/manage/restore",{childId,confirmed:confirmed==="on"});status.textContent="Profile restored";});
 bind("revoke",async ({childId,...d})=>{await call("/manage/children/"+encodeURIComponent(childId)+"/revoke",d);status.textContent="Access revoked";});
 function showInviteReview(){
   const form=document.querySelector("#invite");
@@ -319,7 +322,7 @@ export default {async fetch(request: Request,env: Env){
     const session=await auth.api.getSession({headers:request.headers});
     if(!session) return json({error:"Sign in first"},401);
     const t=tracker(env.DB,session.user.id);
-    if(request.method==="GET"&&path==="/manage/me") return json({accountId:session.user.id,children:await t.list()});
+    if(request.method==="GET"&&path==="/manage/me") return json({accountId:session.user.id,children:await t.list(),archivedProfiles:await t.listArchived()});
     if(request.method!=="POST") return json({error:"Method not allowed"},405);
     const payload=await request.json();
     if(path==="/manage/enrollment") return json(await enrollment(env.DB).issue(session.user.id),201);
@@ -328,6 +331,7 @@ export default {async fetch(request: Request,env: Env){
       return json(await emailInvite(env,session.user.id,web),202);
     }
     if(path==="/manage/children") return json(await t.create(payload),201);
+    if(path==="/manage/restore")return json(await t.restore(payload));
     if(path==="/manage/accept") return json(await t.accept(payload));
     const match=path.match(/^\/manage\/children\/([\da-f-]{36})\/(invite|revoke)$/i);
     if(match) return json(await (match[2]==="invite"?t.invite(match[1],payload):t.revoke(match[1],payload)));

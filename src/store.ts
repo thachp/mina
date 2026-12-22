@@ -30,6 +30,7 @@ export const queryInput = z.object({
 export const profileInput=z.object({label:z.string().trim().min(1).max(60),timezone:z.string().max(80).refine(x=>{try{new Intl.DateTimeFormat("en",{timeZone:x});return true;}catch{return false;}})}).strict();
 const accountIdInput=z.string().trim().min(1).max(128);
 export const inviteInput=z.object({childId:uuid,accountId:accountIdInput}).strict();
+export const archiveInput=z.object({childId:uuid,confirmed:z.literal(true)}).strict();
 export const acceptInput=z.object({code:uuid}).strict();
 const id = () => crypto.randomUUID();
 const digest = async (x: string) => Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(x))),b=>b.toString(16).padStart(2,"0")).join("");
@@ -40,19 +41,21 @@ interface EventRow {
 }
 export function tracker(db: D1Database, actor: string, channel:"manage"|"mcp"|"web"="manage",connection=""){
   const stmt = (sql: string,...args: (string | number)[])=>db.prepare(sql).bind(...args);
-  const mode=channel==="mcp"?" AND c.web_only=0":channel==="web"?" AND c.web_only=1":"";
+  const active=" AND c.archived_at IS NULL";
+  const owner="EXISTS(SELECT 1 FROM membership WHERE child_id=? AND actor_id=? AND role='owner')";
+  const mode=active+(channel==="mcp"?" AND c.web_only=0":channel==="web"?" AND c.web_only=1":"");
   const connected = `EXISTS(SELECT 1 FROM "oauthConsent" o JOIN "oauthClient" oc ON oc."clientId"=o."clientId"
       WHERE o."userId"=m.actor_id AND o."clientId"=? AND COALESCE(oc.disabled,0)=0
       AND EXISTS(SELECT 1 FROM json_each(o.scopes) WHERE value='mcp:access'))`;
   const readGrant = `m.role='owner' AND ${connected} AND EXISTS(SELECT 1 FROM profile_mcp_read_access g
       WHERE g.child_id=c.id AND g.actor_id=m.actor_id AND g.client_id=?)`;
-  const readMode=channel==="mcp"&&connection?` AND (c.web_only=0 OR (${readGrant}))`:mode;
+  const readMode=channel==="mcp"&&connection?active+` AND (c.web_only=0 OR (${readGrant}))`:mode;
   const readArgs=channel==="mcp"&&connection?[connection,connection]:[];
   const access=(childCondition:string,reading=false)=>"EXISTS(SELECT 1 FROM membership m JOIN child c ON c.id=m.child_id WHERE "+childCondition+" AND m.actor_id=?"+(reading?readMode:mode)+")";
   return {
     async list(){
       const state=channel==="mcp"?"":",c.web_only AS webOnly";
-      const where=channel==="mcp"?readMode:"";
+      const where=channel==="mcp"?readMode:active;
       return (await stmt("SELECT c.id,c.label,c.timezone,m.role"+state+" FROM child c JOIN membership m ON m.child_id=c.id WHERE m.actor_id=?"+where+" ORDER BY c.id",actor,...readArgs).all()).results;
     },
     async create(input: unknown){
@@ -61,10 +64,32 @@ export function tracker(db: D1Database, actor: string, channel:"manage"|"mcp"|"w
       await db.batch([stmt("INSERT INTO child (id,label,timezone,web_only) VALUES (?,?,?,?)",childId,label,timezone,channel==="web"?1:0),stmt("INSERT INTO membership VALUES (?,?,'owner')",childId,actor)]);
       return {childId,label,timezone};
     },
+    async listArchived(){
+      if(channel!=="manage")throw deny();
+      return (await stmt("SELECT c.id,c.label,c.archived_at AS archivedAt FROM child c JOIN membership m ON m.child_id=c.id WHERE m.actor_id=? AND m.role='owner' AND c.archived_at IS NOT NULL ORDER BY c.archived_at DESC",actor).all()).results;
+    },
+    async archive(input:unknown){
+      if(channel==="mcp"&&!connection)throw deny();
+      const {childId}=archiveInput.parse(input);
+      const [profile]=await db.batch<{archivedAt:string}>([
+        stmt("UPDATE child SET archived_at=COALESCE(archived_at,?) WHERE id=? AND "+owner+" RETURNING archived_at AS archivedAt",new Date().toISOString(),childId,childId,actor),
+        stmt("DELETE FROM invitation WHERE child_id=? AND accepted_at IS NULL AND "+owner,childId,childId,actor),
+        stmt("DELETE FROM profile_mcp_read_access WHERE child_id=? AND "+owner,childId,childId,actor),
+      ]);
+      if(!profile.results.length)throw deny();
+      return {archived:true,archivedAt:profile.results[0].archivedAt};
+    },
+    async restore(input:unknown){
+      if(channel!=="manage")throw deny();
+      const {childId}=archiveInput.parse(input);
+      const result=await stmt("UPDATE child SET archived_at=NULL WHERE id=? AND archived_at IS NOT NULL AND "+owner,childId,childId,actor).run();
+      if(!result.meta.changes)throw deny();
+      return {restored:true};
+    },
     async makeWebOnly(child:unknown){
       if(channel!=="web")throw deny();
       const childId=uuid.parse(child);
-      const result=await stmt("UPDATE child SET web_only=1 WHERE id=? AND EXISTS(SELECT 1 FROM membership WHERE child_id=? AND actor_id=? AND role='owner')",childId,childId,actor).run();
+      const result=await stmt("UPDATE child SET web_only=1 WHERE id=? AND archived_at IS NULL AND EXISTS(SELECT 1 FROM membership WHERE child_id=? AND actor_id=? AND role='owner')",childId,childId,actor).run();
       if(!result.meta.changes)throw deny();
       return {webOnly:true};
     },
@@ -75,7 +100,7 @@ export function tracker(db: D1Database, actor: string, channel:"manage"|"mcp"|"w
         EXISTS(SELECT 1 FROM profile_mcp_read_access g WHERE g.child_id=c.id AND g.actor_id=m.actor_id AND g.client_id=o."clientId") AS enabled
         FROM membership m JOIN child c ON c.id=m.child_id JOIN "oauthConsent" o ON o."userId"=m.actor_id
         JOIN "oauthClient" oc ON oc."clientId"=o."clientId"
-        WHERE c.id=? AND c.web_only=1 AND m.actor_id=? AND m.role='owner' AND COALESCE(oc.disabled,0)=0
+        WHERE c.id=? AND c.archived_at IS NULL AND c.web_only=1 AND m.actor_id=? AND m.role='owner' AND COALESCE(oc.disabled,0)=0
         AND EXISTS(SELECT 1 FROM json_each(o.scopes) WHERE value='mcp:access') ORDER BY id`,childId,actor).all();
       return {connections:options.results.map(({id,name,redirects,enabled})=>{
         const callbacks=JSON.parse(String(redirects)) as string[];
@@ -92,15 +117,15 @@ export function tracker(db: D1Database, actor: string, channel:"manage"|"mcp"|"w
       }
       const result=await stmt(`INSERT OR IGNORE INTO profile_mcp_read_access
         SELECT c.id,m.actor_id,? FROM membership m JOIN child c ON c.id=m.child_id
-        WHERE c.id=? AND c.web_only=1 AND m.actor_id=? AND m.role='owner' AND ${connected}`,clientId,childId,actor,clientId).run();
+        WHERE c.id=? AND c.archived_at IS NULL AND c.web_only=1 AND m.actor_id=? AND m.role='owner' AND ${connected}`,clientId,childId,actor,clientId).run();
       if(!result.meta.changes && !(await this.connections(childId)).connections.some(x=>x.id===clientId&&x.enabled===1))throw deny();
       return {enabled};
     },
     async prepareInvite(input:unknown,web:string){
       const {childId,accountId}=inviteInput.parse(input);
       if(accountId===actor)throw new Failure(400,"Choose the other caregiver's account ID");
-      const owner=await stmt("SELECT 1 AS allowed FROM membership WHERE child_id=? AND actor_id=? AND role='owner'",childId,actor).first();
-      if(!owner)throw deny();
+      const allowed=await stmt("SELECT 1 AS allowed FROM membership m JOIN child c ON c.id=m.child_id WHERE m.child_id=? AND m.actor_id=? AND m.role='owner'"+active,childId,actor).first();
+      if(!allowed)throw deny();
       const review=new URL("/manage",web);
       review.hash=new URLSearchParams({inviteProfile:childId,inviteAccount:accountId}).toString();
       return {reviewUrl:review.href,status:"Owner confirmation required. No invitation created or sent."};
@@ -109,13 +134,13 @@ export function tracker(db: D1Database, actor: string, channel:"manage"|"mcp"|"w
       const {accountId}=z.object({accountId:accountIdInput}).strict().parse(input);
       if(accountId===actor) throw new Failure(400,"Choose the other caregiver's account ID");
       const code=id(), expires=Date.now()+86400000;
-      const result=await stmt("INSERT INTO invitation(digest,child_id,invitee,expires_at) SELECT ?,?,?,? WHERE EXISTS(SELECT 1 FROM membership WHERE child_id=? AND actor_id=? AND role='owner')",await digest(code),childId,accountId,expires,childId,actor).run();
+      const result=await stmt("INSERT INTO invitation(digest,child_id,invitee,expires_at) SELECT ?,?,?,? WHERE EXISTS(SELECT 1 FROM membership m JOIN child c ON c.id=m.child_id WHERE m.child_id=? AND m.actor_id=? AND m.role='owner'"+active+")",await digest(code),childId,accountId,expires,childId,actor).run();
       if(!result.meta.changes) throw deny();
       return {code,expiresAt:new Date(expires).toISOString()};
     },
     async accept(input: unknown){
       const {code}=acceptInput.parse(input);
-      const row=await stmt("UPDATE invitation SET accepted_at=? WHERE digest=? AND invitee=? AND accepted_at IS NULL AND expires_at>? RETURNING child_id",Date.now(),await digest(code),actor,Date.now()).first();
+      const row=await stmt("UPDATE invitation SET accepted_at=? WHERE digest=? AND invitee=? AND accepted_at IS NULL AND expires_at>? AND EXISTS(SELECT 1 FROM child WHERE child.id=invitation.child_id AND child.archived_at IS NULL) RETURNING child_id",Date.now(),await digest(code),actor,Date.now()).first();
       if(!row) throw deny();
       return {childId:row.child_id};
     },

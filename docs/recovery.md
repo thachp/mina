@@ -38,3 +38,7 @@ enroll an independent backup credential for the same account and verify login
 from a fresh browser with only that credential, with the existing profile access.
 A new-account invite is not recovery. Do not consider the real-data rollout
 ready based on the local rehearsal or on bookmark availability alone.
+
+Do not roll back to a Worker version without archive-aware access checks after
+archiving has been used. Keep routes offline if no compatible version is
+available, rather than reopening archived profiles via an older Worker.

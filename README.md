@@ -59,3 +59,9 @@ code), and `accept_invite` redeems an account-bound code. Use the account and
 profile IDs from Manage. These actions do not opt a private profile into MCP
 reporting. As an alternative to giving a client the invite code, redeem it
 directly on the Manage page.
+
+`archive_profile` requires the owner to confirm the exact profile. It hides the
+profile from the care log and MCP without deleting records, ends per-app read
+grants and cancels pending invitations. An owner can restore it under **Archived
+profiles** in Manage. Existing caregiver memberships remain; a private profile
+requires a new opt-in for MCP reads.
