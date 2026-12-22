@@ -44,6 +44,8 @@ test("Cloudflare Worker: OAuth and MCP caregiver lifecycle",async()=>{
     const apiDoc=await check(await mf.dispatchFetch(api+"/.well-known/oauth-protected-resource/mcp"),200);
     assert.deepEqual(apiDoc.authorization_servers,[discovery.issuer]);
     assert.equal(apiDoc.resource,api+"/mcp");
+    const home=await mf.dispatchFetch(branded+"/");
+    assert.ok((await home.text()).includes("<code>"+api+"/mcp</code>"));
     assert.equal((await mf.dispatchFetch(branded+"/api/auth/oauth2/authorize")).status,404);
     assert.deepEqual(protectedDoc.authorization_servers,[discovery.issuer]);
     const register=new URL(discovery.registration_endpoint).pathname;

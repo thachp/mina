@@ -155,7 +155,8 @@ export default {async fetch(request: Request,env: Env){
       // The existing login origin remains the WebAuthn relying party and OAuth issuer.
       // The new hostname is a distinct OAuth resource, not a token-forwarding alias.
       if(request.method==="GET"&&path==="/"){
-        return new Response('<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Wilhelmina</title><main><h1>Wilhelmina</h1><p>Private caregiver tracker. Test data only.</p><p><a href="'+origin+'/sign-in">Sign in to Mina</a> to use your existing passkey.</p><p>MCP endpoint: <code>'+resource+'</code></p></main></html>',{headers:pageHeaders});
+        const primary=env.MCP_API_ORIGIN?new URL(env.MCP_API_ORIGIN).origin+"/mcp":resource;
+        return new Response('<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Wilhelmina</title><main><h1>Wilhelmina</h1><p>Private caregiver tracker. Test data only.</p><p><a href="'+origin+'/sign-in">Sign in to Mina</a> to use your existing passkey.</p><p>MCP endpoint: <code>'+primary+'</code></p></main></html>',{headers:pageHeaders});
       }
       if(request.method==="GET"&&(path==="/sign-in"||path==="/manage")){
         return new Response(null,{status:302,headers:{"Cache-Control":"no-store",Location:origin+path}});
