@@ -9,6 +9,7 @@ import {createServer} from "node:https";
 import {build} from "esbuild";
 import {Miniflare,convertV4MiniflareOptions} from "miniflare";
 import {chromium} from "playwright-core";
+import {unzipSync,strFromU8} from "fflate";
 
 const chrome=process.env.MINA_CHROME??(process.platform==="darwin"?"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome":chromium.executablePath());
 const installed=await access(chrome).then(()=>true,()=>false);
@@ -31,7 +32,7 @@ test("Branded browser onboarding keeps the same passkey at the original issuer",
       BASE_URL:canonical,MCP_PUBLIC_ORIGIN:branded,BETTER_AUTH_SECRET:randomBytes(32).toString("hex"),SETUP_CODE:setup
     }}));
     const db=await mf.getD1Database("DB");
-    for(const file of ["0001_auth.sql","0002_events.sql","0003_account_enrollment.sql","0004_email_enrollment.sql","0005_web_only_profiles.sql","0006_profile_mcp_read_access.sql","0007_archived_profiles.sql","0008_care_entry_photos.sql","0009_backup_passkey_proof.sql","0010_event_revisions.sql"]){
+    for(const file of ["0001_auth.sql","0002_events.sql","0003_account_enrollment.sql","0004_email_enrollment.sql","0005_web_only_profiles.sql","0006_profile_mcp_read_access.sql","0007_archived_profiles.sql","0008_care_entry_photos.sql","0009_backup_passkey_proof.sql","0010_event_revisions.sql","0011_profile_deletion.sql"]){
       const sql=await readFile(new URL("../migrations/"+file,import.meta.url),"utf8");
       for(const stmt of sql.trim().split(/;\s*(?=create |alter |$)/i).filter(x=>x.trim())) await db.prepare(stmt).run();
     }
@@ -167,7 +168,7 @@ test("Branded browser onboarding keeps the same passkey at the original issuer",
     await entry.getByRole("button",{name:"Save correction"}).click();
     await page.getByText("Correction saved.",{exact:true}).waitFor({timeout:3500});
     await page.getByText("Feeding: 2.5 fl oz drank",{exact:true}).waitFor({timeout:3500});
-    await page.locator("footer").getByRole("link",{name:"Dashboard"}).waitFor({timeout:3500});
+    await page.locator("footer").getByRole("link",{name:"Terms"}).waitFor({timeout:3500});
     await db.prepare("UPDATE child SET archived_at=? WHERE label=?").bind(new Date().toISOString(),"Synthetic branded profile").run();
     await page.goto(branded+"/manage#archived-profiles");
     await page.getByRole("heading",{name:"Archived profiles"}).waitFor({timeout:3500});
@@ -221,6 +222,34 @@ test("Branded browser onboarding keeps the same passkey at the original issuer",
     await second.waitForURL(branded+"/manage",{timeout:5500}).catch(async e=>{throw Error(await second.locator("#status").textContent()||e.message);});
     await second.waitForFunction(()=>document.querySelector("#state").textContent.includes("Synthetic branded profile"));
     assert.equal((await second.locator("#state").textContent()).split("\n")[0],account);
+    await second.locator("footer").getByRole("link",{name:"Privacy"}).click();
+    await second.getByRole("heading",{name:"Privacy",exact:true}).waitFor({timeout:3500});
+    assert.match(await second.locator("main").textContent(),/up to 30 days/);
+    await second.goBack();
+    await second.locator("#export-profile").selectOption({label:"Synthetic branded profile"});
+    const downloadPromise=second.waitForEvent("download");
+    await second.getByRole("button",{name:"Download ZIP"}).click();
+    const download=await downloadPromise;
+    assert.equal(download.suggestedFilename(),"wilhelmina-care-export.zip");
+    const file=await download.createReadStream(),chunks=[];
+    for await(const bytes of file)chunks.push(bytes);
+    const contents=unzipSync(Buffer.concat(chunks));
+    const exported=JSON.parse(strFromU8(contents["care-entries.json"]));
+    assert.equal(exported.profile.id,activeProfile);
+    const image=exported.events.find(e=>e.photo);
+    assert.ok(contents[image.photo].length>20);
+    assert.ok(exported.events.some(e=>e.details.consumedMl>73&&e.details.consumedMl<75));
+    const deleteSelect=second.locator("#delete-profile");
+    await deleteSelect.selectOption({label:"Another test profile"});
+    const deletedId=await deleteSelect.inputValue();
+    await second.getByRole("button",{name:"Confirm passkey for deletion"}).click();
+    await second.getByText("Passkey confirmed.",{exact:false}).waitFor({timeout:5000}).catch(async e=>{throw Error(await second.locator("#delete-status").textContent()||e.message);});
+    await second.getByLabel("Type DELETE to confirm").fill("DELETE");
+    await second.getByRole("button",{name:"Permanently delete profile"}).click();
+    await second.getByText("Profile and live records deleted.",{exact:true}).waitFor({timeout:5000}).catch(async e=>{throw Error(await second.locator("#delete-status").textContent()||e.message);});
+    assert.equal(await db.prepare("SELECT id FROM child WHERE id=?").bind(deletedId).first(),null);
+    assert.ok(await db.prepare("SELECT child_id FROM profile_deletion WHERE child_id=?").bind(deletedId).first());
+    assert.ok(await db.prepare("SELECT id FROM child WHERE id=?").bind(activeProfile).first());
     await secondBrowser.close();
   }finally{
     await browser?.close();

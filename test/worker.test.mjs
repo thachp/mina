@@ -4,6 +4,7 @@ import {readFile} from "node:fs/promises";
 import {build} from "esbuild";
 import {Miniflare,convertV4MiniflareOptions} from "miniflare";
 import {randomUUID,randomBytes,createHash} from "node:crypto";
+import {unzipSync} from "fflate";
 const base="https://localhost:8787";
 const branded="https://branded.example.test";
 const api="https://api.branded.example.test";
@@ -13,7 +14,7 @@ test("Cloudflare Worker: OAuth and MCP caregiver lifecycle",async()=>{
   const mf=new Miniflare(convertV4MiniflareOptions({modules:true,script:outputFiles[0].text,d1Databases:["DB"],compatibilityDate:"2026-12-17",compatibilityFlags:["nodejs_compat"],bindings:{BASE_URL:base,BETTER_AUTH_SECRET:randomBytes(32).toString("hex"),SETUP_CODE:setup,ALLOW_DCR:"true",MCP_PUBLIC_ORIGIN:branded,MCP_API_ORIGIN:api,ALLOWED_MCP_CALLBACKS:"https://client.example.test/callback"}}));
   try{
     const db=await mf.getD1Database("DB");
-    for(const file of ["0001_auth.sql","0002_events.sql","0003_account_enrollment.sql","0004_email_enrollment.sql","0005_web_only_profiles.sql","0006_profile_mcp_read_access.sql","0007_archived_profiles.sql","0008_care_entry_photos.sql","0009_backup_passkey_proof.sql","0010_event_revisions.sql"]){
+    for(const file of ["0001_auth.sql","0002_events.sql","0003_account_enrollment.sql","0004_email_enrollment.sql","0005_web_only_profiles.sql","0006_profile_mcp_read_access.sql","0007_archived_profiles.sql","0008_care_entry_photos.sql","0009_backup_passkey_proof.sql","0010_event_revisions.sql","0011_profile_deletion.sql"]){
       const sql=await readFile(new URL("../migrations/"+file,import.meta.url),"utf8");
       for(const stmt of sql.trim().split(/;\s*(?=create |alter |$)/i).filter(x=>x.trim())) await db.prepare(stmt).run();
     }
@@ -294,7 +295,55 @@ test("Cloudflare Worker: OAuth and MCP caregiver lifecycle",async()=>{
     await check(await post("/manage/restore",archiveArgs,owner.cookie),200);
     assert.deepEqual(await check(await webPost("/log/query",privateQuery,caregiver.cookie),200),beforeArchive);
     await check(await dashboard(reportPath,caregiver.cookie),200);
+    const exportPath="/manage/data/export?profile="+privateId;
+    await check(await fetch(exportPath,{headers:{cookie:caregiver.cookie}}),404);
+    const ownerCopy=await fetch(exportPath,{headers:{cookie:owner.cookie}});
+    assert.equal(ownerCopy.status,200);
+    assert.equal(ownerCopy.headers.get("content-type"),"application/zip");
+    assert.match(ownerCopy.headers.get("cache-control"),/no-store/);
+    await check(await post("/manage/data/delete",{childId:privateId,confirm:"DELETE"},owner.cookie),403);
+    await check(await post("/manage/data/delete",{childId:privateId,confirm:"DELETE"},caregiver.cookie),404);
+    await check(await post("/manage/data/delete-reauth-options?profile="+privateId,{},caregiver.cookie),404);
+    const terms=await mf.dispatchFetch(branded+"/terms");
+    assert.equal(terms.status,200);assert.match(await terms.text(),/Terms of use/);
+    const privacy=await mf.dispatchFetch(branded+"/privacy");
+    const privacyText=await privacy.text();
+    assert.match(privacyText,/caregiver access/);
+    assert.doesNotMatch(privacyText,/<nav aria-label="Footer">.*Dashboard/);
+
     assert.equal((await tool(ownerApiToken,"query_events",privateQuery,api)).isError,true);
     assert.equal((await tool(outsiderApiToken,"accept_invite",{code:pendingCode},api)).isError,true);
+    const activeSession=await check(await fetch("/api/auth/get-session",{headers:{cookie:owner.cookie}}),200);
+    const ownerSession=activeSession.session.id;
+    const privateEvent=await db.prepare("SELECT id FROM event WHERE child_id=?").bind(privateId).first();
+    assert.ok(privateEvent);
+    const another=await check(await webPost("/log/record",{...privateRecord,idempotencyKey:randomUUID()},caregiver.cookie),201);
+    const photoWithGps=Buffer.from("Exif\0\0SyntheticGPSLatitude:12.3456");
+    const marker=Buffer.alloc(4);marker[0]=255;marker[1]=225;marker.writeUInt16BE(photoWithGps.length+2,2);
+    const taggedJpeg=Buffer.concat([photo.subarray(0,2),marker,photoWithGps,photo.subarray(2)]);
+    const attachBeforeDelete=await mf.dispatchFetch(branded+"/log/photo/"+privateEvent.id,{method:"POST",headers:{origin:branded,cookie:owner.cookie,"content-type":"image/jpeg"},body:taggedJpeg});
+    assert.equal(attachBeforeDelete.status,201);
+    const zipResponse=await fetch(exportPath,{headers:{cookie:owner.cookie}});
+    const zip=unzipSync(new Uint8Array(await zipResponse.arrayBuffer()));
+    assert.ok(zip["photos/"+privateEvent.id+".jpg"].length>20);
+    assert.equal(Buffer.from(zip["photos/"+privateEvent.id+".jpg"]).includes(photoWithGps),false);
+    await check(await webPost("/log/edit",{childId:privateId,eventId:privateEvent.id,expectedVersion:0,event:{...privateRecord.event,details:{...privateRecord.event.details,consumedMl:1}}},owner.cookie),200);
+    await check(await webPost("/log/mcp-access",{...optIn,childId:privateId},owner.cookie),200);
+    await db.prepare("INSERT INTO profile_delete_proof(session_id,child_id,actor_id,expires_at) VALUES(?,?,?,?)").bind(ownerSession,privateId,owner.id,Date.now()+10000).run();
+    await check(await post("/manage/data/delete",{childId,confirm:"DELETE"},owner.cookie),403,"A proof must not carry over to another owned profile");
+    await check(await post("/manage/data/delete",{childId:privateId,confirm:"DELETE"},owner.cookie),200);
+    for(const table of ["child","membership","invitation","event","profile_mcp_read_access","profile_delete_proof"]){
+      const field=table==="child"?"id":"child_id";
+      assert.equal(await db.prepare("SELECT 1 AS present FROM "+table+" WHERE "+field+"=?").bind(privateId).first(),null,table);
+    }
+    for(const table of ["care_entry_photo","event_revision"]){
+      assert.equal(await db.prepare("SELECT 1 AS present FROM "+table+" WHERE event_id=?").bind(privateEvent.id).first(),null,table);
+    }
+    assert.ok(await db.prepare("SELECT id FROM child WHERE id=?").bind(childId).first());
+    assert.ok(await db.prepare("SELECT child_id FROM profile_deletion WHERE child_id=?").bind(privateId).first());
+    await check(await fetch(exportPath,{headers:{cookie:owner.cookie}}),404);
+    assert.equal((await mf.dispatchFetch(branded+"/log/photo/"+privateEvent.id,{headers:{cookie:owner.cookie}})).status,404);
+    assert.equal((await mf.dispatchFetch(branded+"/log/attach/"+another.eventId,{headers:{cookie:owner.cookie}})).status,404);
+    assert.equal((await mf.dispatchFetch(branded+"/log/photo/"+another.eventId,{method:"POST",headers:{origin:branded,cookie:owner.cookie,"content-type":"image/jpeg"},body:taggedJpeg})).status,404);
   } finally{await mf.dispose();}
 });

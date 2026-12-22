@@ -2,6 +2,7 @@ import {betterAuth} from "better-auth";
 import {APIError} from "better-auth/api";
 import {passkey} from "@better-auth/passkey";
 import * as z from "zod";
+import {assertProfileId,requireOwner} from "./profile-data.ts";
 import {Failure} from "./store.ts";
 
 const proofAge=3*60_000;
@@ -27,16 +28,19 @@ async function credentialBody(request:Request){
 }
 
 export async function backupPasskeys(request:Request,db:D1Database,options:Parameters<typeof betterAuth>[0],rpID:string,actor:string,sessionId:string){
-  const path=new URL(request.url).pathname,origin=new URL(request.url).origin;
+  const url=new URL(request.url),path=url.pathname,origin=url.origin;
+  const deleting=path==="/manage/data/delete-reauth-options"||path==="/manage/data/delete-reauth";
   const routes=["/manage/passkeys/reauth-options","/manage/passkeys/reauth","/manage/passkeys/register-options","/manage/passkeys/register"];
-  if(!routes.includes(path))return json({error:"Not found"},404);
-  const reauth=path.includes("/reauth");
+  if(!deleting&&!routes.includes(path))return json({error:"Not found"},404);
+  const reauth=deleting||path.includes("/reauth");
+  const childId=deleting?assertProfileId(url.searchParams.get("profile")):null;
+  if(childId)await requireOwner(db,childId,actor);
   const start=path.endsWith("-options");
   if(!reauth&&!(await db.prepare("SELECT 1 AS valid FROM backup_passkey_proof WHERE session_id=? AND actor_id=? AND expires_at>?")
     .bind(sessionId,actor,Date.now()).first()))throw new Failure(403,"First confirm your current passkey.");
   const secure=betterAuth({...options,session:{freshAge:180},plugins:[passkey({
     rpID,rpName:"Mina",origin,
-    advanced:{webAuthnChallengeCookie:reauth?cookieAuth:cookieRegister},
+    advanced:{webAuthnChallengeCookie:childId?"mina-delete-"+childId:reauth?cookieAuth:cookieRegister},
     authenticatorSelection:{residentKey:"required",userVerification:"required"},
     registration:{
       requireSession:true,
@@ -71,6 +75,13 @@ export async function backupPasskeys(request:Request,db:D1Database,options:Param
   const {session,user}=verified;
   if(!session?.id||session.userId!==actor||user?.id!==actor)throw new Failure(403,"Use a passkey for this same Mina account.");
   const now=Date.now();
+  if(childId){
+    await db.batch([
+      db.prepare("DELETE FROM profile_delete_proof WHERE expires_at<=?").bind(now),
+      db.prepare("INSERT INTO profile_delete_proof(session_id,child_id,actor_id,expires_at) VALUES (?,?,?,?)").bind(session.id,childId,actor,now+proofAge)
+    ]);
+    return json({verified:true},200,r);
+  }
   await db.batch([
     db.prepare("DELETE FROM backup_passkey_proof WHERE expires_at<=?").bind(now),
     db.prepare("INSERT INTO backup_passkey_proof(session_id,actor_id,expires_at) VALUES (?,?,?)").bind(session.id,actor,now+proofAge)

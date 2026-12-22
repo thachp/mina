@@ -1,5 +1,7 @@
 import {betterAuth} from "better-auth";
 import {passkey} from "@better-auth/passkey";
+import {policyPage} from "./policies.ts";
+import {deleteProfile,exportProfile} from "./profile-data.ts";
 import {backupPasskeys} from "./backup-passkeys.ts";
 import {enrollment} from "./enrollment.ts";
 import {emailInvite,emailRecipient,type EmailInviteEnv} from "./email-invite.ts";
@@ -132,12 +134,26 @@ const htmlLogin='<p>Use your existing Mina passkey. If this is your first visit,
 const htmlSetup='<form id="setup"><label>Name <input name="name" required></label><br><label>Email <input name="email" type="email" required></label><br><label>Password <input name="password" type="password" required minlength="12"></label><br><label>Setup code <input name="setupCode" type="password" required></label><br><button>Create account</button></form>';
 const htmlOnboard='<p>Use this private invitation to set up a passkey. The profile owner will confirm sharing separately.</p><form id="onboard"><button>Create passkey</button></form>';
 const htmlBackup='<div class="settings-top"><form id="backup-passkey"><h2>Backup passkey</h2><p>First confirm your current passkey. Then save a second passkey on a spare device or security key you can use if you lose the first. Don’t remove your original until you’ve tried the backup.</p><div><button type="submit" value="confirm">Confirm current passkey</button> <button type="submit" id="add-backup" value="add" disabled>Add backup passkey</button></div><p id="backup-status" role="status"></p></form></div>';
+const htmlData='<div id="profile-data-tools" class="settings-grid data-tools" hidden><section><h2>Export profile</h2><p>Download a ZIP with care entries and photos. Keep the file private. Choose a shorter range if an export is too large.</p><form id="profile-export"><label>Profile to export <select id="export-profile" name="childId" required></select></label><label>From (UTC, optional) <input type="date" name="from"></label><label>Through (UTC, optional) <input type="date" name="through"></label><button>Download ZIP</button><p id="export-status" role="status"></p></form></section><section class="danger"><h2>Permanently delete profile</h2><p>Deletes live care records, photos, and sharing. Archiving is reversible; deletion is not. Deleted data can remain in recovery history for up to 30 days.</p><form id="profile-delete"><label>Profile to delete <select id="delete-profile" name="childId" required></select></label><button type="submit" value="verify" formnovalidate>Confirm passkey for deletion</button><label>Type DELETE to confirm <input name="confirm" required pattern="DELETE" autocomplete="off"></label><button id="delete-confirm" type="submit" value="delete" disabled>Permanently delete profile</button><p id="delete-status" role="status"></p></form></section></div>';
 const htmlManage='<div class="settings-top"><section><h2>Your account &amp; profiles</h2><p>Share your Account ID with the profile owner so they can invite you.</p><pre id="state"></pre></section></div><div class="settings-grid"><form id="enrollment"><h2>Invite someone to Mina</h2><p>Creates an account only. Profile access is a separate invitation.</p><button>Create private account link</button></form><form id="child"><h2>New profile</h2><label>Profile label <input name="label" required maxlength="60"></label><br><label>Time zone <input name="timezone" value="America/Los_Angeles" required></label><br><button>Create profile</button></form><form id="invite"><h2>Invite caregiver</h2><p id="invite-review" hidden>Review the profile ID and recipient Account ID below before generating a private code. Nothing has been sent.</p><label>Profile ID <input name="childId" required></label><br><label>Caregiver account ID <input name="accountId" required></label><br><button>Generate private invite code</button></form><form id="accept"><h2>Accept invite</h2><label>Invite code <input name="code" required></label><br><button>Accept</button></form><section id="archived-profiles" class="settings-full" hidden><h2>Archived profiles</h2><form id="restore"><label>Archived profile <select id="archived-choice" name="childId" required></select></label><p>Restoring brings back access for existing caregivers. Private profiles must grant app access again separately.</p><label><input type="checkbox" name="confirmed" required> Restore access to this profile</label><br><button>Restore profile</button></form></section><form id="revoke"><h2>Remove caregiver</h2><label>Profile ID <input name="childId" required></label><br><label>Caregiver account ID <input name="accountId" required></label><br><button>Revoke access</button></form></div>';
 const ui=`
 const status=document.querySelector("#status");
 const call=async(path,data)=>{const r=await fetch(path,data===undefined?{}:{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(data)});const b=await r.json();if(!r.ok)throw Error(b.error||b.message||"Request failed");return b;};
-const refresh=async()=>{const el=document.querySelector("#state");if(el){const b=await call("/manage/me");const select=document.querySelector("#archived-choice");select.replaceChildren(...b.archivedProfiles.map(p=>new Option(p.label,p.id)));document.querySelector("#archived-profiles").hidden=!b.archivedProfiles.length;if(b.archivedProfiles.length&&location.hash==="#archived-profiles")document.querySelector("#archived-profiles").scrollIntoView();el.textContent="Your account ID: "+b.accountId+"\\n"+b.children.map(c=>c.label+" ("+c.role+"): "+c.id).join("\\n");}};
+const refresh=async()=>{const el=document.querySelector("#state");if(el){const b=await call("/manage/me");fillDataProfiles([...b.children.filter(c=>c.role==="owner"),...b.archivedProfiles]);const select=document.querySelector("#archived-choice");select.replaceChildren(...b.archivedProfiles.map(p=>new Option(p.label,p.id)));document.querySelector("#archived-profiles").hidden=!b.archivedProfiles.length;if(b.archivedProfiles.length&&location.hash==="#archived-profiles")document.querySelector("#archived-profiles").scrollIntoView();el.textContent="Your account ID: "+b.accountId+"\\n"+b.children.map(c=>c.label+" ("+c.role+"): "+c.id).join("\\n");}};
 const bind=(id,fn)=>document.getElementById(id)?.addEventListener("submit",async e=>{e.preventDefault();try{await fn(Object.fromEntries(new FormData(e.target)),e.submitter);await refresh();}catch(err){status.textContent=err.message;}});
+let deletionVerifiedFor=null;
+const fillDataProfiles=profiles=>{
+  const area=document.getElementById("profile-data-tools");if(!area)return;
+  area.hidden=!profiles.length;
+  for(const id of ["export-profile","delete-profile"]){
+    const select=document.getElementById(id),current=select.value;
+    select.replaceChildren(new Option("Choose a profile",""),...profiles.map(p=>new Option(p.label+(p.archivedAt?" (archived)":""),p.id)));
+    if(profiles.some(p=>p.id===current))select.value=current;
+  }
+};
+document.querySelector("#delete-profile")?.addEventListener("change",()=>{
+  deletionVerifiedFor=null;document.querySelector("#delete-confirm").disabled=true;document.querySelector('#profile-delete input[name=confirm]').value="";
+});
 const oauth_query=location.search.slice(1);
 const signInReturn=(()=>{
   if(location.pathname!=="/sign-in"||oauth_query)return "/manage";
@@ -196,6 +212,43 @@ bind("passkey-login",async ()=>{
   const b=await call("/api/auth/passkey/verify-authentication",{response:credential.toJSON(),...(oauth_query?{oauth_query}:{})});
   if(oauth_query&&!b.url) throw Error("Start the MCP connection again.");
   location.assign(b.url||signInReturn);
+});
+bind("profile-export",async({childId,from,through},button)=>{
+  const status=document.querySelector("#export-status");
+  button.disabled=true;status.textContent="Preparing download…";
+  try{
+    const q=new URLSearchParams({profile:childId});if(from)q.set("from",from);if(through)q.set("through",through);
+    const r=await fetch("/manage/data/export?"+q,{cache:"no-store"});
+    if(!r.ok)throw Error((await r.json()).error||"Download unavailable.");
+    const url=URL.createObjectURL(await r.blob()),a=document.createElement("a");
+    a.href=url;a.download="wilhelmina-care-export.zip";a.click();
+    setTimeout(()=>URL.revokeObjectURL(url),1000);status.textContent="Export downloaded. Keep it private.";
+  }catch(err){status.textContent=err.message;}finally{button.disabled=false;}
+});
+bind("profile-delete",async({childId,confirm},button)=>{
+  const form=document.querySelector("#profile-delete"),remove=document.querySelector("#delete-confirm"),status=document.querySelector("#delete-status");
+  if(form.dataset.busy)return;
+  if(!childId){status.textContent="Choose the profile first.";return;}
+  form.dataset.busy="1";status.textContent="";
+  try{
+    if(button.value==="verify"){
+      deletionVerifiedFor=null;remove.disabled=true;
+      await checkRelatedOrigin();
+      const q="?profile="+encodeURIComponent(childId);
+      const options=await call("/manage/data/delete-reauth-options"+q,{});
+      const key=await getCredential(options);
+      if(!key)throw Error("Passkey confirmation was cancelled.");
+      await call("/manage/data/delete-reauth"+q,{response:key.toJSON()});
+      if(form.elements.childId.value!==childId)throw Error("Profile changed. Confirm the selected profile again.");
+      deletionVerifiedFor=childId;remove.disabled=false;status.textContent="Passkey confirmed. Type DELETE and use the red button to make it permanent.";
+    }else{
+      if(deletionVerifiedFor!==childId)throw Error("Confirm your passkey for this profile.");
+      if(confirm!=="DELETE")throw Error("Type DELETE to confirm.");
+      await call("/manage/data/delete",{childId,confirm});
+      deletionVerifiedFor=null;remove.disabled=true;form.reset();
+      status.textContent="Profile and live records deleted.";
+    }
+  }catch(err){status.textContent=err.message;}finally{delete form.dataset.busy;}
 });
 bind("backup-passkey",async(_,button)=>{
   const form=document.querySelector("#backup-passkey"),add=document.querySelector("#add-backup"),status=document.querySelector("#backup-status");
@@ -264,6 +317,11 @@ export default {async fetch(request: Request,env: Env){
     const url=new URL(request.url), origin=originOf(env), branded=brandedOrigins(env), path=url.pathname;
     if(url.origin!==origin && !branded.has(url.origin)) return json({error:"Unknown host"},404);
     if(path===styleRoute&&request.method==="GET")return shellStyle();
+    if(request.method==="GET"&&(path==="/privacy"||path==="/terms")){
+      const web=browserOrigin(env);
+      if(url.origin!==web)return new Response(null,{status:302,headers:{"Cache-Control":"no-store",Location:web+path}});
+      return policyPage(path==="/terms"?"terms":"privacy",web);
+    }
     const resource=url.origin+"/mcp", web=browserOrigin(env);
     // Initialize at most one issuer per request, and only for paths that need it.
     const buildIssuer=()=>betterAuth(authOptions(env));
@@ -360,7 +418,7 @@ export default {async fetch(request: Request,env: Env){
         if(!session)return new Response(null,{status:302,headers:{"Cache-Control":"no-store",Location:"/sign-in"}});
         const recipient=actionOrigin===web?emailRecipient(env,session.user.id):null;
         const emailForm=recipient?'<section><h2>Email an account invitation</h2><p>To: '+recipient+'. This only sends a one-time test account link, not profile access.</p><form id="email-invite"><button>Send email invite</button></form></section>':"";
-        return page("Manage caregiver access",(emailForm?'<div class="settings-top">'+emailForm+'</div>':"")+htmlBackup+htmlManage,true);
+        return page("Manage caregiver access",(emailForm?'<div class="settings-top">'+emailForm+'</div>':"")+htmlBackup+htmlManage+htmlData,true);
       }
     }
     if(request.method==="POST"&&request.headers.get("Origin")!==actionOrigin) return json({error:"Origin denied"},403);
@@ -374,11 +432,18 @@ export default {async fetch(request: Request,env: Env){
     if(!session) return json({error:"Sign in first"},401);
     const t=tracker(env.DB,session.user.id);
     if(request.method==="GET"&&path==="/manage/me") return json({accountId:session.user.id,children:await t.list(),archivedProfiles:await t.listArchived()});
+    if(path==="/manage/data/export"&&request.method==="GET"){
+      const site=request.headers.get("Sec-Fetch-Site");
+      if(site&&site!=="same-origin"&&site!=="none")return json({error:"Open Manage to download an export"},403);
+      const childId=url.searchParams.get("profile")??"";
+      return await exportProfile(env.DB,session.user.id,{childId,from:url.searchParams.get("from")||undefined,through:url.searchParams.get("through")||undefined});
+    }
     if(request.method!=="POST") return json({error:"Method not allowed"},405);
-    if(path.startsWith("/manage/passkeys/")){
+    if(path.startsWith("/manage/passkeys/")||path==="/manage/data/delete-reauth-options"||path==="/manage/data/delete-reauth"){
       return await backupPasskeys(request,env.DB,commonAuthOptions(env,actionOrigin),new URL(origin).hostname,session.user.id,session.session.id);
     }
     const payload=await request.json();
+    if(path==="/manage/data/delete")return json(await deleteProfile(env.DB,session.user.id,session.session.id,payload));
     if(path==="/manage/enrollment") return json(await enrollment(env.DB).issue(session.user.id),201);
     if(path==="/manage/enrollment/email"){
       if(actionOrigin!==web||!payload||Object.keys(payload).length) return json({error:"Use the branded manage page to send invites"},400);

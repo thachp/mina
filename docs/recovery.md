@@ -63,3 +63,9 @@ the accidentally lost entry, and recovered its ID, values and timestamps
 exactly. The revoked caregiver and app could read zero entries, retained access
 still worked, and current grant rows were unchanged. The scratch database was
 removed. Access was verified with hosted SQL, not OAuth against a public Worker.
+
+Permanent profile deletion records an opaque profile ID and deletion time, with
+no care data, in `profile_deletion`. Before a full database rewind, preserve the
+latest deletion markers outside the database being rewound and keep restored
+routes closed until those deletions and current revocations are reconciled.
+Never restore a deleted profile or photo merely because it appears in a backup.

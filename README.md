@@ -103,3 +103,11 @@ who logged them. The primary MCP endpoint offers `edit_event` for the same
 roles on MCP-enabled profiles. Read-only MCP permissions remain read-only.
 Edits keep the event ID and original author, record the previous values,
 and reject stale versions instead of silently overwriting another correction.
+
+Profile owners can download a ZIP from Manage containing current care records
+(JSON) and their photo files; larger downloads can be split by UTC date range.
+Permanent deletion requires an independent passkey confirmation for the selected
+profile and typing DELETE. Live caregiver access, records, revisions, photos, and
+invitations are removed; accounts are not. Privacy and Terms are linked in the
+footer. Deletion does not erase copies already downloaded or the provider's
+time-limited recovery history.
