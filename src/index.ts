@@ -10,7 +10,7 @@ import {ZodError} from "zod";
 import {tracker,eventInput,queryInput,Failure} from "./store.ts";
 
 interface Env {
-  DB: D1Database; BASE_URL: string; BETTER_AUTH_SECRET: string; SETUP_CODE?: string; ALLOW_DCR?: string; ALLOWED_MCP_CALLBACKS?: string; MCP_PUBLIC_ORIGIN?: string;
+  DB: D1Database; BASE_URL: string; BETTER_AUTH_SECRET: string; SETUP_CODE?: string; ALLOW_DCR?: string; ALLOWED_MCP_CALLBACKS?: string; MCP_PUBLIC_ORIGIN?: string; MCP_API_ORIGIN?: string;
 }
 const scope="mcp:access";
 const json=(body: unknown,status=200)=>Response.json(body,{status,headers:{"Cache-Control":"no-store"}});
@@ -20,11 +20,15 @@ function originOf(env: Env){
   if(url.href!==url.origin+"/" || (url.protocol!=="https:" && !(url.protocol==="http:"&&["localhost","127.0.0.1"].includes(url.hostname)))) throw Error("Invalid base URL");
   return url.origin;
 }
-function brandedOrigin(env: Env){
-  if(!env.MCP_PUBLIC_ORIGIN)return undefined;
-  const url=new URL(env.MCP_PUBLIC_ORIGIN);
-  if(url.protocol!=="https:"||url.href!==url.origin+"/"||url.port||url.username||url.password) throw Error("Invalid branded MCP origin");
-  return url.origin;
+function brandedOrigins(env: Env){
+  const origins=new Set<string>();
+  for(const value of [env.MCP_PUBLIC_ORIGIN,env.MCP_API_ORIGIN]){
+    if(!value)continue;
+    const url=new URL(value);
+    if(url.protocol!=="https:"||url.href!==url.origin+"/"||url.port||url.username||url.password) throw Error("Invalid branded MCP origin");
+    origins.add(url.origin);
+  }
+  return origins;
 }
 function permittedCallbacks(env: Env){
   const callbacks=new Set<string>();
@@ -36,7 +40,8 @@ function permittedCallbacks(env: Env){
   return callbacks;
 }
 export function authOptions(env: Env){
-  const origin=originOf(env), callbacks=permittedCallbacks(env), branded=brandedOrigin(env);
+  const origin=originOf(env), callbacks=permittedCallbacks(env);
+  const additionalResources=[...brandedOrigins(env)].filter(host=>host!==origin).map(host=>host+"/mcp");
   const registration=env.ALLOW_DCR==="true" && callbacks.size>0;
   if(!env.BETTER_AUTH_SECRET || env.BETTER_AUTH_SECRET.length<32) throw Error("Missing auth secret");
   return {
@@ -55,8 +60,8 @@ export function authOptions(env: Env){
       },
     }),jwt({disableSettingJwtHeader:true}),mcp({
       loginPage:"/sign-in",consentPage:"/consent",resource:origin+"/mcp",
-      resources:branded?[branded+"/mcp"]:[],
-      clientRegistrationDefaultResources:branded?[branded+"/mcp"]:[],
+      resources:additionalResources,
+      clientRegistrationDefaultResources:additionalResources,
       scopes:["openid","offline_access",scope],
       allowDynamicClientRegistration:registration,
       allowUnauthenticatedClientRegistration:registration,
@@ -133,8 +138,8 @@ refresh().catch(e=>{status.textContent=e.message;});
 `;
 export default {async fetch(request: Request,env: Env){
   try {
-    const url=new URL(request.url), origin=originOf(env), branded=brandedOrigin(env), path=url.pathname;
-    if(url.origin!==origin && url.origin!==branded) return json({error:"Unknown host"},404);
+    const url=new URL(request.url), origin=originOf(env), branded=brandedOrigins(env), path=url.pathname;
+    if(url.origin!==origin && !branded.has(url.origin)) return json({error:"Unknown host"},404);
     const auth=betterAuth(authOptions(env)), resource=url.origin+"/mcp";
     if(url.origin===origin&&path==="/.well-known/oauth-authorization-server/api/auth") return oauthProviderAuthServerMetadata(auth)(request);
     if(path==="/.well-known/oauth-protected-resource/mcp"||path==="/.well-known/oauth-protected-resource"){

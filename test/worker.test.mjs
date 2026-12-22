@@ -6,10 +6,11 @@ import {Miniflare,convertV4MiniflareOptions} from "miniflare";
 import {randomUUID,randomBytes,createHash} from "node:crypto";
 const base="http://localhost:8787";
 const branded="https://branded.example.test";
+const api="https://api.branded.example.test";
 const setup=randomBytes(24).toString("hex");
 test("Cloudflare Worker: OAuth and MCP caregiver lifecycle",async()=>{
   const {outputFiles}=await build({entryPoints:["src/index.ts"],bundle:true,format:"esm",platform:"neutral",mainFields:["module","main"],external:["node:*","cloudflare:*"],write:false});
-  const mf=new Miniflare(convertV4MiniflareOptions({modules:true,script:outputFiles[0].text,d1Databases:["DB"],compatibilityDate:"2026-12-17",compatibilityFlags:["nodejs_compat"],bindings:{BASE_URL:base,BETTER_AUTH_SECRET:randomBytes(32).toString("hex"),SETUP_CODE:setup,ALLOW_DCR:"true",MCP_PUBLIC_ORIGIN:branded,ALLOWED_MCP_CALLBACKS:"https://client.example.test/callback"}}));
+  const mf=new Miniflare(convertV4MiniflareOptions({modules:true,script:outputFiles[0].text,d1Databases:["DB"],compatibilityDate:"2026-12-17",compatibilityFlags:["nodejs_compat"],bindings:{BASE_URL:base,BETTER_AUTH_SECRET:randomBytes(32).toString("hex"),SETUP_CODE:setup,ALLOW_DCR:"true",MCP_PUBLIC_ORIGIN:branded,MCP_API_ORIGIN:api,ALLOWED_MCP_CALLBACKS:"https://client.example.test/callback"}}));
   try{
     const db=await mf.getD1Database("DB");
     for(const file of ["0001_auth.sql","0002_events.sql","0003_account_enrollment.sql"]){
@@ -40,6 +41,9 @@ test("Cloudflare Worker: OAuth and MCP caregiver lifecycle",async()=>{
     const aliasDoc=await check(await mf.dispatchFetch(branded+"/.well-known/oauth-protected-resource/mcp"),200);
     assert.deepEqual(aliasDoc.authorization_servers,[discovery.issuer]);
     assert.equal(aliasDoc.resource,branded+"/mcp");
+    const apiDoc=await check(await mf.dispatchFetch(api+"/.well-known/oauth-protected-resource/mcp"),200);
+    assert.deepEqual(apiDoc.authorization_servers,[discovery.issuer]);
+    assert.equal(apiDoc.resource,api+"/mcp");
     assert.equal((await mf.dispatchFetch(branded+"/api/auth/oauth2/authorize")).status,404);
     assert.deepEqual(protectedDoc.authorization_servers,[discovery.issuer]);
     const register=new URL(discovery.registration_endpoint).pathname;
@@ -54,7 +58,7 @@ test("Cloudflare Worker: OAuth and MCP caregiver lifecycle",async()=>{
       assert.equal(before.status,302,await before.clone().text());
       const login=new URL(before.headers.get("location"),base);
       assert.equal(login.pathname,"/sign-in");
-      const signedIn=await post("/api/auth/sign-in/email",{email:user.body.email,password:user.body.password,oauth_query:login.search.slice(1)},undefined,resource===branded+"/mcp"?"192.0.2.14":user.testIp);
+      const signedIn=await post("/api/auth/sign-in/email",{email:user.body.email,password:user.body.password,oauth_query:login.search.slice(1)},undefined,resource===api+"/mcp"?"192.0.2.15":resource===branded+"/mcp"?"192.0.2.14":user.testIp);
       const loginBody=await check(signedIn,200);
       assert.ok(loginBody.url,JSON.stringify(loginBody));
       const updated=signedIn.headers.getSetCookie().map(x=>x.split(";")[0]).join("; ");
@@ -79,6 +83,11 @@ test("Cloudflare Worker: OAuth and MCP caregiver lifecycle",async()=>{
     assert.equal((await rpc(aliasToken,"tools/list")).status,401);
     assert.equal((await rpc(aliasToken,"tools/list",undefined,branded)).status,200);
     assert.equal((await rpc(caregiverToken,"tools/list")).status,200);
+    const apiToken=await tokenFor(caregiver,api+"/mcp");
+    assert.equal((await rpc(apiToken,"tools/list",undefined,api)).status,200);
+    assert.equal((await rpc(apiToken,"tools/list",undefined,branded)).status,401);
+    assert.equal((await rpc(aliasToken,"tools/list",undefined,api)).status,401);
+    assert.equal((await rpc(apiToken,"tools/list")).status,401);
     async function tool(token,name,args){
       const r=await rpc(token,"tools/call",{name,arguments:args});
       const body=await r.text();
