@@ -111,3 +111,10 @@ profile and typing DELETE. Live caregiver access, records, revisions, photos, an
 invitations are removed; accounts are not. Privacy and Terms are linked in the
 footer. Deletion does not erase copies already downloaded or the provider's
 time-limited recovery history.
+
+For MCP-enabled profiles on the primary endpoint, `start_sleep_timer`,
+`get_sleep_timer`, and `end_sleep_timer` coordinate one running timer per
+profile. Either current caregiver can end it, creating one sleep entry.
+Retries reuse the same timer; a delayed stop cannot close a newer timer.
+An active timer is not evidence the child is still asleep. Private browser
+profiles and read-only MCP grants are unchanged.

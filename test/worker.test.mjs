@@ -14,7 +14,7 @@ test("Cloudflare Worker: OAuth and MCP caregiver lifecycle",async()=>{
   const mf=new Miniflare(convertV4MiniflareOptions({modules:true,script:outputFiles[0].text,d1Databases:["DB"],compatibilityDate:"2026-12-17",compatibilityFlags:["nodejs_compat"],bindings:{BASE_URL:base,BETTER_AUTH_SECRET:randomBytes(32).toString("hex"),SETUP_CODE:setup,ALLOW_DCR:"true",MCP_PUBLIC_ORIGIN:branded,MCP_API_ORIGIN:api,ALLOWED_MCP_CALLBACKS:"https://client.example.test/callback"}}));
   try{
     const db=await mf.getD1Database("DB");
-    for(const file of ["0001_auth.sql","0002_events.sql","0003_account_enrollment.sql","0004_email_enrollment.sql","0005_web_only_profiles.sql","0006_profile_mcp_read_access.sql","0007_archived_profiles.sql","0008_care_entry_photos.sql","0009_backup_passkey_proof.sql","0010_event_revisions.sql","0011_profile_deletion.sql"]){
+    for(const file of ["0001_auth.sql","0002_events.sql","0003_account_enrollment.sql","0004_email_enrollment.sql","0005_web_only_profiles.sql","0006_profile_mcp_read_access.sql","0007_archived_profiles.sql","0008_care_entry_photos.sql","0009_backup_passkey_proof.sql","0010_event_revisions.sql","0011_profile_deletion.sql","0012_shared_sleep_timers.sql"]){
       const sql=await readFile(new URL("../migrations/"+file,import.meta.url),"utf8");
       for(const stmt of sql.trim().split(/;\s*(?=create |alter |$)/i).filter(x=>x.trim())) await db.prepare(stmt).run();
     }
@@ -103,7 +103,7 @@ test("Cloudflare Worker: OAuth and MCP caregiver lifecycle",async()=>{
       return JSON.parse(body.startsWith("event:")||body.startsWith("data:")?body.split("\n").find(x=>x.startsWith("data: ")).slice(6):body).result;
     }
     const currentTools=await (await rpc(ownerApiToken,"tools/list",undefined,api)).text();
-    for(const name of ["create_profile","invite_caregiver","accept_invite","archive_profile"]) assert.match(currentTools,new RegExp(name));
+    for(const name of ["create_profile","invite_caregiver","accept_invite","archive_profile","get_sleep_timer","start_sleep_timer","end_sleep_timer"]) assert.match(currentTools,new RegExp(name));
     assert.doesNotMatch(await (await rpc(ownerToken,"tools/list")).text(),/create_profile|invite_caregiver|accept_invite|archive_profile/);
     const created=await tool(ownerApiToken,"create_profile",{label:"Synthetic MCP-created profile",timezone:"America/Los_Angeles"},api);
     assert.notEqual(created.isError,true,JSON.stringify(created));
@@ -128,6 +128,33 @@ test("Cloudflare Worker: OAuth and MCP caregiver lifecycle",async()=>{
     const caregiverManage=await check(await fetch("/manage/me",{headers:{cookie:caregiver.cookie}}),200);
     assert.ok(caregiverManage.children.some(c=>c.id===privateId&&c.role==="caregiver"&&c.webOnly===1));
     assert.ok(!JSON.parse((await tool(apiToken,"list_children",{},api)).content[0].text).some(c=>c.id===privateId));
+    const value=r=>JSON.parse(r.content[0].text);
+    const startA={childId,idempotencyKey:randomUUID()},startB={childId,idempotencyKey:randomUUID()};
+    const rejected=await tool(outsiderApiToken,"start_sleep_timer",startA,api);
+    assert.equal(rejected.isError,true);
+    assert.equal((await tool(ownerApiToken,"start_sleep_timer",{...startA,childId:privateId},api)).isError,true);
+    assert.deepEqual(value(await tool(apiToken,"get_sleep_timer",{childId},api)),{timer:null});
+    const [a,b]=await Promise.all([tool(apiToken,"start_sleep_timer",startA,api),tool(ownerApiToken,"start_sleep_timer",startB,api)]).then(r=>r.map(value));
+    assert.equal(Number(a.started)+Number(b.started),1);
+    assert.equal(a.timerId,b.timerId);
+    assert.equal(value(await tool(apiToken,"get_sleep_timer",{childId},api)).timer.timerId,a.timerId);
+    const endArgs={childId,timerId:a.timerId};
+    assert.equal((await tool(outsiderApiToken,"end_sleep_timer",endArgs,api)).isError,true);
+    // The person who did not start the shared timer can close it.
+    const closed=value(await tool(a.started?ownerApiToken:apiToken,"end_sleep_timer",endArgs,api));
+    assert.equal(closed.ended,true);
+    assert.equal(closed.eventId,a.timerId);
+    assert.ok(closed.endedAt>closed.startedAt);
+    assert.equal(value(await tool(apiToken,"end_sleep_timer",endArgs,api)).ended,false);
+    assert.equal((await db.prepare("SELECT COUNT(*) AS n FROM event WHERE id=? AND kind='sleep'").bind(closed.eventId).first()).n,1);
+    assert.equal(value(await tool(apiToken,"start_sleep_timer",startA,api)).status,"ended");
+    assert.equal(value(await tool(ownerApiToken,"start_sleep_timer",startB,api)).status,"ended");
+    assert.deepEqual(value(await tool(ownerApiToken,"get_sleep_timer",{childId},api)),{timer:null});
+    const newTimer=value(await tool(ownerApiToken,"start_sleep_timer",{childId,idempotencyKey:randomUUID()},api));
+    assert.notEqual(newTimer.timerId,closed.timerId);
+    assert.equal(value(await tool(apiToken,"end_sleep_timer",endArgs,api)).ended,false);
+    assert.equal(value(await tool(apiToken,"get_sleep_timer",{childId},api)).timer.timerId,newTimer.timerId);
+    await tool(ownerApiToken,"end_sleep_timer",{childId,timerId:newTimer.timerId},api);
     const list=await rpc(ownerToken,"tools/list");const listed=await list.text();assert.equal(list.status,200,listed);assert.match(listed,/query_events/);
     const time="2026-12-19T19:00:00Z";
     const ev={childId,idempotencyKey:randomUUID(),event:{kind:"feeding",occurredAt:time,details:{offeredMl:90,consumedMl:55,certainty:"measured"}}};

@@ -1,5 +1,6 @@
 import {betterAuth} from "better-auth";
 import {passkey} from "@better-auth/passkey";
+import {sleepTimers,sleepStatusInput,startSleepInput,endSleepInput} from "./sleep-timer.ts";
 import {policyPage} from "./policies.ts";
 import {deleteProfile,exportProfile} from "./profile-data.ts";
 import {backupPasskeys} from "./backup-passkeys.ts";
@@ -108,6 +109,11 @@ function handlerFor(db: D1Database,actor: string,connection: string,web:string){
     });
     server.registerTool("query_events",{description:"Read events in a bounded inclusive-start, exclusive-end time range. Use the profile timezone for local days and follow cursors for totals. Separate estimated and unknown amounts from measured consumption. No entries means nothing was logged.",inputSchema:queryInput,annotations:{readOnlyHint:true,openWorldHint:false}},x=>toolResult(t.query(x)));
     if(connection){
+      const sleep=sleepTimers(db,actor);
+      server.registerTool("get_sleep_timer",{description:"Check for an active shared sleep timer on an MCP-enabled profile. A running timer means someone started it, not that the child is necessarily still asleep.",inputSchema:sleepStatusInput,annotations:{readOnlyHint:true,openWorldHint:false}},x=>toolResult(sleep.get(x)));
+      server.registerTool("start_sleep_timer",{description:"Start a shared nap or sleep timer only when explicitly requested for now. Never start a second timer while one is running. Reuse the same request UUID on retries. For sleep already completed, use log_event.",inputSchema:startSleepInput,annotations:{readOnlyHint:false,destructiveHint:false,idempotentHint:true,openWorldHint:false}},x=>toolResult(sleep.start(x)));
+      server.registerTool("end_sleep_timer",{description:"Finish the shared sleep timer only when explicitly requested. Check get_sleep_timer for the exact timer ID and reuse it on retries. Either current caregiver can end it. This creates the completed sleep entry; do not also call log_event.",inputSchema:endSleepInput,annotations:{readOnlyHint:false,destructiveHint:false,idempotentHint:true,openWorldHint:false}},x=>toolResult(sleep.end(x)));
+
       server.registerTool("edit_event",{description:"Correct an existing care event only when explicitly requested. First query the exact event, use its current version as expectedVersion, and pass its complete event values with only requested changes. Keep the event type and any unchanged details. The owner or original author can edit MCP-enabled profiles; private browser profiles are read-only via MCP. Do not overwrite a concurrent edit.",inputSchema:editInput,annotations:{readOnlyHint:false,destructiveHint:true,idempotentHint:false,openWorldHint:false}},x=>toolResult(t.edit(x)));
 
       server.registerTool("attach_image",{description:"On explicit request, prepare a private browser upload link for one existing care entry. This tool never transfers or retrieves an image. The caregiver signs into Mina and chooses the optional photo there; do not claim a photo was saved until they confirm.",inputSchema:photoInput,annotations:{readOnlyHint:true,openWorldHint:false}},x=>toolResult(t.photoLink(x,web)));
