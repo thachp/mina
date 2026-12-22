@@ -101,6 +101,13 @@ test("Branded browser onboarding keeps the same passkey at the original issuer",
     await page.getByRole("button",{name:"Attach photo"}).click();
     await page.getByText("Photo attached.",{exact:true}).waitFor({timeout:3500});
     await page.waitForFunction(()=>document.querySelector("img.entry-photo")?.naturalWidth>0);
+    await page.getByRole("link",{name:"Dashboard"}).click();
+    await page.getByRole("heading",{name:"Today at a glance"}).waitFor({timeout:3500});
+    await page.getByRole("heading",{name:"Milk drank today"}).waitFor({timeout:3500});
+    assert.match(await page.locator(".card").first().textContent(),/0 mL.*1 feedings/);
+    assert.match(await page.locator("#zone").textContent(),/America\//);
+    await page.setViewportSize({width:390,height:844});
+    assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth));
     await db.prepare("UPDATE child SET archived_at=? WHERE label=?").bind(new Date().toISOString(),"Synthetic branded profile").run();
     await page.goto(branded+"/manage#archived-profiles");
     await page.getByRole("heading",{name:"Archived profiles"}).waitFor({timeout:3500});

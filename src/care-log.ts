@@ -6,7 +6,7 @@ const json=(body:unknown,status=200)=>Response.json(body,{status,headers:private
 const csp="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'";
 const html='<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">'+
 '<title>Wilhelmina · Private care log</title><link rel="stylesheet" href="/log/style.css"><script src="/log/app.js" defer></script>'+
-'<body><header><a href="/">Wilhelmina</a><nav><a href="/manage">Manage caregivers</a><button type="button" id="signout">Sign out</button></nav></header>'+
+'<body><header><a href="/">Wilhelmina</a><nav><a href="/dashboard">Dashboard</a><a href="/manage">Manage caregivers</a><button type="button" id="signout">Sign out</button></nav></header>'+
 '<main><h1>Private care log</h1><p>For you and the caregivers you choose. MCP clients can’t open private profiles unless the owner gives a specific connection read access. Use fake entries until recovery and backups have been checked.</p>'+
 '<section aria-labelledby="select-heading"><h2 id="select-heading">Choose a profile</h2><select id="profile" aria-label="Care profile"></select>'+
 '<p id="mode"></p><form id="protect" hidden><label><input id="protect-ok" type="checkbox" required> I understand this turns off MCP access to this profile. Existing copies in other apps won’t be removed.</label><button>Make this profile web-only</button></form>'+

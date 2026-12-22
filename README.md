@@ -76,3 +76,12 @@ The browser resizes images and submits a JPEG up to 256 KiB; Mina strips JPEG
 metadata and keeps one photo per entry. Authorized caregivers can view it;
 the uploader or owner can remove it. Private logger entries offer the same
 upload button. Archiving or losing membership blocks image access as well.
+
+### Care dashboard
+
+The branded browser host serves `/dashboard` to signed-in owners and caregivers
+with active membership. It summarizes feedings, diapers, and completed sleep
+for the last seven profile-local days, plus the most recent weight and recent
+weight entries. It distinguishes zero from an unknown or unlogged amount,
+deduplicates overlapping logged sleep, and does not include photos, observations,
+MCP authorization data, or external analytics.

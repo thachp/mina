@@ -242,6 +242,16 @@ test("Cloudflare Worker: OAuth and MCP caregiver lifecycle",async()=>{
     const {code:pendingCode}=await check(await post("/manage/children/"+privateId+"/invite",{accountId:outsider.id},owner.cookie),200);
     await check(await webPost("/log/mcp-access",{...optIn,childId:privateId},owner.cookie),200);
     assert.notEqual((await tool(ownerApiToken,"query_events",privateQuery,api)).isError,true);
+    const dashboard=(path,cookie,target=branded)=>mf.dispatchFetch(target+path,{headers:cookie?{cookie}:{},redirect:"manual"});
+    const reportPath="/dashboard/data?profile="+privateId;
+    assert.equal((await dashboard("/dashboard")).status,302);
+    await check(await dashboard(reportPath),401);
+    await check(await dashboard(reportPath,outsider.cookie),404);
+    const known=await check(await dashboard(reportPath,caregiver.cookie),200);
+    assert.equal(known.timezone,"America/Los_Angeles");
+    assert.equal(known.days.length,7);
+    assert.equal(known.lastFeeding,privateRecord.event.occurredAt.replace(/Z$/,".000Z"));
+    assert.ok(!(JSON.stringify(known).includes("actor_id")));
     const archiveArgs={childId:privateId,confirmed:true};
     assert.equal((await tool(apiToken,"archive_profile",archiveArgs,api)).isError,true);
     assert.equal((await tool(ownerApiToken,"archive_profile",{childId:privateId},api)).isError,true);
@@ -255,6 +265,7 @@ test("Cloudflare Worker: OAuth and MCP caregiver lifecycle",async()=>{
     assert.ok(!(await check(await webPost("/log/profiles",{},owner.cookie),200)).profiles.some(c=>c.id===privateId));
     await check(await webPost("/log/query",privateQuery,owner.cookie),403);
     await check(await webPost("/log/query",privateQuery,caregiver.cookie),403);
+    await check(await dashboard(reportPath,caregiver.cookie),404);
     await check(await webPost("/log/record",{...privateRecord,idempotencyKey:randomUUID()},owner.cookie),403);
     await check(await webPost("/log/mcp-access",{...optIn,childId:privateId},owner.cookie),403);
     assert.equal((await tool(ownerApiToken,"query_events",privateQuery,api)).isError,true);
@@ -264,6 +275,7 @@ test("Cloudflare Worker: OAuth and MCP caregiver lifecycle",async()=>{
     await check(await post("/manage/restore",archiveArgs,caregiver.cookie),403);
     await check(await post("/manage/restore",archiveArgs,owner.cookie),200);
     assert.deepEqual(await check(await webPost("/log/query",privateQuery,caregiver.cookie),200),beforeArchive);
+    await check(await dashboard(reportPath,caregiver.cookie),200);
     assert.equal((await tool(ownerApiToken,"query_events",privateQuery,api)).isError,true);
     assert.equal((await tool(outsiderApiToken,"accept_invite",{code:pendingCode},api)).isError,true);
   } finally{await mf.dispose();}

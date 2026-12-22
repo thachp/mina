@@ -9,6 +9,7 @@ import {createMcpHandler,McpServer} from "@modelcontextprotocol/server";
 import {D1Dialect} from "kysely-d1";
 import {ZodError} from "zod";
 import {tracker,eventInput,mcpEventInput,photoInput,queryInput,profileInput,inviteInput,archiveInput,acceptInput,Failure} from "./store.ts";
+import {dashboard} from "./dashboard.ts";
 import {careLog} from "./care-log.ts";
 
 interface Env extends EmailInviteEnv {
@@ -133,6 +134,7 @@ const bind=(id,fn)=>document.getElementById(id)?.addEventListener("submit",async
 const oauth_query=location.search.slice(1);
 const signInReturn=(()=>{
   if(location.pathname!=="/sign-in"||oauth_query)return "/manage";
+  if(location.hash==="#dashboard")return "/dashboard";
   if(location.hash==="#archived-profiles")return "/manage"+location.hash;
   const p=new URLSearchParams(location.hash.slice(1));
   const event=p.get("photoEvent");
@@ -248,7 +250,7 @@ export default {async fetch(request: Request,env: Env){
       // The new hostname is a distinct OAuth resource, not a token-forwarding alias.
       if(request.method==="GET"&&path==="/"){
         const primary=env.MCP_API_ORIGIN?new URL(env.MCP_API_ORIGIN).origin+"/mcp":resource;
-        return new Response('<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Wilhelmina</title><main><h1>Wilhelmina</h1><p>Private caregiver tracker. Test data only.</p><p><a href="'+web+'/log">Open the private care log</a></p><p>MCP endpoint: <code>'+primary+'</code></p></main></html>',{headers:pageHeaders});
+        return new Response('<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Wilhelmina</title><main><h1>Wilhelmina</h1><p>Private caregiver tracker. Test data only.</p><p><a href="'+web+'/log">Open the private care log</a> · <a href="'+web+'/dashboard">Care dashboard</a></p><p>MCP endpoint: <code>'+primary+'</code></p></main></html>',{headers:pageHeaders});
       }
       if(url.origin!==web){
         if(request.method==="GET"&&(path==="/sign-in"||path==="/manage")){
@@ -264,6 +266,10 @@ export default {async fetch(request: Request,env: Env){
     const actionOrigin=url.origin;
     const auth=actionOrigin===origin?issuer:betterAuth({...commonAuthOptions(env,actionOrigin),plugins:[browserPasskey(env,actionOrigin)]});
     const page=(title:string,body:string)=>form(title,body,web,actionOrigin===origin?"":origin);
+    if(["/dashboard","/dashboard.css","/dashboard.js","/dashboard/profiles","/dashboard/data"].includes(path)){
+      if(actionOrigin!==web)return json({error:"Use the branded dashboard"},404);
+      return await dashboard(request,env.DB,async()=>{const session=await auth.api.getSession({headers:request.headers});return session?.user.id??null;});
+    }
     if(path==="/log"||path.startsWith("/log/")){
       if(actionOrigin!==web)return json({error:"Use the branded care log"},404);
       return await careLog(request,env.DB,
@@ -315,7 +321,7 @@ export default {async fetch(request: Request,env: Env){
         if(!session)return new Response(null,{status:302,headers:{"Cache-Control":"no-store",Location:"/sign-in"}});
         const recipient=actionOrigin===web?emailRecipient(env,session.user.id):null;
         const emailForm=recipient?'<section><h2>Email an account invitation</h2><p>To: '+recipient+'. This only sends a one-time test account link, not profile access.</p><form id="email-invite"><button>Send email invite</button></form></section>':"";
-        return page("Manage caregiver access",'<p><a href="'+web+'/log">Open the private care log</a></p>'+emailForm+htmlManage);
+        return page("Manage caregiver access",'<p><a href="'+web+'/log">Open the private care log</a> · <a href="'+web+'/dashboard">Care dashboard</a></p>'+emailForm+htmlManage);
       }
     }
     if(request.method==="POST"&&request.headers.get("Origin")!==actionOrigin) return json({error:"Origin denied"},403);
