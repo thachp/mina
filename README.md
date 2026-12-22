@@ -85,3 +85,8 @@ for the last seven profile-local days, plus the most recent weight and recent
 weight entries. It distinguishes zero from an unknown or unlogged amount,
 deduplicates overlapping logged sleep, and does not include photos, observations,
 MCP authorization data, or external analytics.
+
+The dashboard and care log share the browser's US/metric preference and keep the
+last eligible profile selected when navigating in the same tab. Milk is stored
+in mL even when entered as fluid ounces; a display-unit change does not rewrite
+existing records. Sign-out clears the tab's profile selection.

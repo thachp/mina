@@ -1,4 +1,5 @@
 import * as z from "zod";
+import {carePreferencesJs} from "./browser-prefs.ts";
 import {heading,navigation,styleRoute} from "./shell.ts";
 import {Failure} from "./store.ts";
 
@@ -80,29 +81,16 @@ const css=`
 @media(max-width:780px){.cards{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media(max-width:520px){.dashboard-filters{grid-template-columns:minmax(0,1fr) auto;grid-template-areas:"profile-label profile-label" "profile profile" "units-label ." "units refresh"}.cards{gap:.55rem}.card h3{font-size:.84rem}.card .card-time{font-size:.74rem}.history th,.history td{padding:.5rem .12rem}.history th:first-child{width:21%}.history td:last-child{font-size:.8rem}}
 `;
-const script=`
+const script=carePreferencesJs+`
 const $=x=>document.getElementById(x),select=$("profile");
 let generation=0,reportData;
 const unit=$("unit");
-try{if(localStorage.getItem("mina.dashboard.units")==="metric")unit.value="metric";}catch{}
-unit.addEventListener("change",()=>{try{localStorage.setItem("mina.dashboard.units",unit.value);}catch{}if(reportData)draw(reportData);});
+unit.value=prefs.units()==="metric"?"metric":"us";
+unit.addEventListener("change",()=>{prefs.saveUnits(unit.value);if(reportData)draw(reportData);});
 const get=async p=>{const r=await fetch(p,{cache:"no-store"});if(r.status===401){location.assign("/sign-in#dashboard");throw Error("Please sign in.");}const b=await r.json();if(!r.ok)throw Error(b.error||"Couldn’t load the dashboard.");return b;};
 function el(tag,text){const n=document.createElement(tag);if(text!=null)n.textContent=text;return n;}
-const number=new Intl.NumberFormat(undefined,{maximumFractionDigits:1});
 const mins=n=>n>59?Math.floor(n/60)+" h "+(n%60)+" min":n+" min";
-const fluid=n=>{
-  if(unit.value==="metric")return number.format(n)+" mL";
-  const value=n/29.5735295625;
-  return (value>0&&value<0.01?"<0.01":new Intl.NumberFormat(undefined,{maximumFractionDigits:2}).format(value))+" fl oz";
-};
-const weightText=w=>{
-  if(unit.value==="metric"){
-    const kg=w.unit==="kg"?w.value:w.unit==="lb"?w.value*.45359237:w.value*.028349523125;
-    return new Intl.NumberFormat(undefined,{maximumFractionDigits:2}).format(kg)+" kg";
-  }
-  const lb=w.unit==="lb"?w.value:w.unit==="oz"?w.value/16:w.value/.45359237;
-  return new Intl.NumberFormat(undefined,{maximumFractionDigits:2}).format(lb)+" lb";
-};
+const fluid=n=>milkText(n,unit.value);
 function draw(b){
   const [t]=b.days.slice(-1),time=new Intl.DateTimeFormat(undefined,{timeZone:b.timezone,dateStyle:"medium",timeStyle:"short"});
   const clock=new Intl.DateTimeFormat(undefined,{timeZone:b.timezone,hour:"numeric",minute:"2-digit"});
@@ -116,7 +104,7 @@ function draw(b){
     ["Feeding","Milk drank today",t.measured+t.estimated?fluid(t.consumedMl):null,tags(t.feeds?t.feeds+" "+(t.feeds===1?"feeding":"feedings"):"",t.estimated?t.estimated+" estimated":"",t.unknown?t.unknown+" unknown":""),stamp(b.lastFeeding)],
     ["Diapers","Diaper changes",t.diapers?String(t.diapers):null,t.diapers?t.wet+" wet · "+t.soiled+" soiled":"",stamp(b.lastDiaper)],
     ["Sleep","Completed sleep",t.sleepMinutes||t.completedSleep?mins(t.sleepMinutes):null,t.unendedSleep?t.unendedSleep+" without an end time":"",null],
-    ["Weight","Last weight",weight?weightText(weight):null,"",weight?time.format(new Date(weight.at)):null]
+    ["Weight","Last weight",weight?weightText(weight.value,weight.unit,unit.value):null,"",weight?time.format(new Date(weight.at)):null]
   ];
   $("cards").replaceChildren(...cards.map(([group,label,value,note,when])=>{
     const x=el("section");x.className="card panel";const badge=el("span",group);badge.className="tag";
@@ -131,7 +119,7 @@ function draw(b){
     if(d.measured+d.estimated){const meter=el("meter");meter.min=0;meter.max=high;meter.value=d.consumedMl;meter.setAttribute("aria-hidden","true");milk.append(meter);}
     row.append(name,milk,el("td",d.diapers?d.wet:"—"),el("td",d.diapers?d.soiled:"—"),el("td",d.sleepMinutes||d.completedSleep?mins(d.sleepMinutes):"—"));return row;
   }));
-  $("weights").replaceChildren(...(b.weights.length?b.weights.map(w=>el("li",weightText(w)+" · "+time.format(new Date(w.at)))):[el("li","No weight entries in this period.")]));
+  $("weights").replaceChildren(...(b.weights.length?b.weights.map(w=>el("li",weightText(w.value,w.unit,unit.value)+" · "+time.format(new Date(w.at)))):[el("li","No weight entries in this period.")]));
   $("report").hidden=false;
 }
 async function refresh(){
@@ -140,11 +128,12 @@ async function refresh(){
   try{const b=await get("/dashboard/data?profile="+encodeURIComponent(id));if(own!==generation)return;reportData=b;draw(b);$("status").textContent="";}
   catch(e){if(own===generation)$("status").textContent=e.message;}
 }
-select.addEventListener("change",refresh);$("refresh").addEventListener("click",refresh);
+select.addEventListener("change",()=>{prefs.saveProfile(select.value);refresh();});$("refresh").addEventListener("click",refresh);
 get("/dashboard/profiles").then(b=>{
   select.replaceChildren(...b.profiles.map(p=>new Option(p.label,p.id)));
   if(!b.profiles.length){select.disabled=true;$("refresh").disabled=true;$("status").textContent="No active profiles. Ask the profile owner to share one or create one in the care log.";return;}
-  refresh();
+  const recent=prefs.profile();if(b.profiles.some(p=>p.id===recent))select.value=recent;
+  prefs.saveProfile(select.value);refresh();
 }).catch(e=>{$("status").textContent=e.message;});
 `;
 

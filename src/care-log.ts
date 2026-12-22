@@ -1,5 +1,6 @@
 import {tracker,Failure} from "./store.ts";
 import {heading,navigation,styleRoute} from "./shell.ts";
+import {carePreferencesJs} from "./browser-prefs.ts";
 import {carePhoto} from "./care-photos.ts";
 
 const privateHeaders={"Cache-Control":"private, no-store","X-Content-Type-Options":"nosniff","Referrer-Policy":"no-referrer"};
@@ -8,7 +9,7 @@ const csp="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'sel
 const html='<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">'+
  '<title>Wilhelmina · Care log</title><link rel="stylesheet" href="'+styleRoute+'"><link rel="stylesheet" href="/log/style.css"><script src="/log/app.js" defer></script>'+
 '<body>'+navigation("log")+'<main class="care-main">'+heading("Care log","DAILY CARE","Log a feeding, diaper, nap, or weight in one place.")+
-'<section aria-labelledby="select-heading"><h2 id="select-heading">Choose a profile</h2><select id="profile" aria-label="Care profile"></select>'+
+'<section aria-labelledby="select-heading"><h2 id="select-heading">Care profile</h2><div class="care-selectors"><label>Profile <select id="profile" aria-label="Care profile"></select></label><label for="care-units">Units <select id="care-units"><option value="us">US (fl oz, lb)</option><option value="metric">Metric (mL, kg)</option></select></label></div>'+
 '<p id="mode"></p><form id="protect" hidden><label><input id="protect-ok" type="checkbox" required> I understand this turns off MCP access to this profile. Existing copies in other apps won’t be removed.</label><button>Make this profile web-only</button></form>'+
 '<p class="help">Use test entries until recovery and backups have been checked.</p><details><summary>Create a separate web-only profile</summary><form id="new-profile"><label>Profile label <input name="label" required maxlength="60"></label><label>Time zone <input name="timezone" required maxlength="80" value="America/Los_Angeles"></label><button>Create private profile</button></form></details>'+
 '<details id="mcp" hidden><summary>MCP read access</summary><p>Allow one of your connected apps to read feeding, diaper, sleep and weight records. It can keep copies of what it reads even if you turn access off. This does not grant access to other caregivers or let the app log changes.</p><form id="mcp-access"><label>Connected app <select id="mcp-connection" required></select></label><p id="mcp-state"></p><label id="mcp-confirm" hidden><input id="mcp-confirm-ok" type="checkbox"> I want this app to read this profile’s records.</label><button id="mcp-save">Allow read access</button></form></details>'+
@@ -16,8 +17,8 @@ const html='<!doctype html><html lang="en"><meta charset="utf-8"><meta name="vie
 '<section id="entry" hidden aria-labelledby="entry-heading"><h2 id="entry-heading">Log an event</h2><form id="record">'+
 '<label>Event <select id="kind" name="kind" aria-label="Event"><option value="feeding">Feeding</option><option value="diaper">Diaper</option><option value="sleep">Sleep</option><option value="weight">Weight</option></select></label>'+
 '<label>When (optional, uses this device’s time zone) <input name="occurredAt" type="datetime-local"></label><p class="help">Leave blank for now.</p>'+
-'<fieldset id="feeding"><legend>Feeding amounts</legend><label>Offered (mL, optional) <input name="offeredMl" type="number" inputmode="decimal" min="0.1" step="any" max="10000"></label>'+
-'<label>Drank (mL, optional) <input name="consumedMl" type="number" inputmode="decimal" min="0" step="any" max="10000"></label>'+
+'<fieldset id="feeding"><legend>Feeding amounts</legend><label><span id="offered-label">Offered (fl oz, optional)</span><input name="offeredMl" type="number" inputmode="decimal" min="0.1" step="any" max="10000"></label>'+
+'<label><span id="drank-label">Drank (fl oz, optional)</span><input name="consumedMl" type="number" inputmode="decimal" min="0" step="any" max="10000"></label>'+
 '<label>Amount drunk <select name="certainty"><option value="measured">Measured</option><option value="estimated">Estimated</option><option value="unknown">Unknown</option></select></label><p class="help">Leave drank blank if you don’t know. Use 0 only when you know nothing was drunk.</p></fieldset>'+
 '<fieldset id="diaper" hidden disabled><legend>Diaper</legend><label>Type <select name="type"><option value="wet">Wet</option><option value="soiled">Soiled</option><option value="both">Both</option></select></label></fieldset>'+
 '<fieldset id="sleep" hidden disabled><legend>Sleep</legend><label>Ended at (optional, device’s time zone) <input name="endedAt" type="datetime-local"></label></fieldset>'+
@@ -30,7 +31,7 @@ const style=`
  .care-main>section{margin:.85rem 0;padding:clamp(.85rem,2.6vw,1.3rem);background:var(--surface);border:1px solid var(--line);border-radius:var(--radius)}
 form{display:grid;gap:.65rem} label{display:grid;gap:.25rem;font-weight:600} label:has(input[type=checkbox]){display:flex;align-items:flex-start;gap:.6rem}
 fieldset{display:grid;gap:.65rem;border:1px solid #d8dfd3;border-radius:8px;margin:0;padding:.75rem;min-width:0}
-form button{justify-self:start}.care-footer{margin-top:1.4rem}.care-footer button{background:transparent;color:var(--green-dark);border-color:var(--line)}
+.care-selectors{display:grid;gap:.45rem 1rem;grid-template-columns:minmax(0,2fr) minmax(0,1fr)}.care-selectors select{width:100%;min-width:0}.care-selectors label{font-size:.85rem;color:var(--muted)}@media(max-width:410px){.care-selectors{grid-template-columns:minmax(0,1fr)}}form button{justify-self:start}.care-footer{margin-top:1.4rem}.care-footer button{background:transparent;color:var(--green-dark);border-color:var(--line)}
 input[type=checkbox]{margin-top:.32rem;width:1.15rem;height:1.15rem;flex-shrink:0}
 summary{cursor:pointer;color:#236044;font-weight:650} details{margin-top:1rem} details form{margin-top:.65rem}
 .entry-photo{display:block;max-width:min(100%,18rem);height:auto;margin:.5rem 0;border-radius:8px}.photo-controls{display:grid;gap:.4rem;margin:.5rem 0}
@@ -90,10 +91,38 @@ function photoControls(e,refresh){
 }
 `;
 
-const js=photoJs+`
+const js=carePreferencesJs+photoJs+`
 const $=id=>document.getElementById(id);
 const profile=$("profile"), status=$("status"), events=$("events");
 const kinds=["feeding","diaper","sleep","weight"];
+const units=$("care-units"),record=$("record");
+const preferredUnits=()=>prefs.units()==="metric"?"metric":"us";
+let unitMode=preferredUnits();
+units.value=unitMode;
+const setInput=(input,value)=>{if(input.value!==""&&Number.isFinite(value))input.value=String(Number(value.toFixed(6)));};
+function updateUnits(next,convert=false){
+  const metric=next==="metric";
+  const previousWeight=record.elements.unit.value;
+  const weightValue=record.elements.value;
+  const selectedWeight=metric?"kg":(previousWeight==="oz"?"oz":"lb");
+  if(convert&&next!==unitMode){
+    const scale=metric?milliLitersPerFluidOunce:1/milliLitersPerFluidOunce;
+    for(const name of ["offeredMl","consumedMl"]){
+      const input=record.elements[name];setInput(input,input.valueAsNumber*scale);
+    }
+    setInput(weightValue,weightFromKg(weightToKg(weightValue.valueAsNumber,previousWeight),selectedWeight));
+  }
+  unitMode=next;
+  record.elements.unit.replaceChildren(...(metric?["kg"]:["lb","oz"]).map(u=>new Option(u,u)));
+  record.elements.unit.value=selectedWeight;
+  const volume=metric?"mL":"fl oz";
+  $("offered-label").textContent="Offered ("+volume+", optional)";
+  $("drank-label").textContent="Drank ("+volume+", optional)";
+  record.elements.offeredMl.min="0";
+  for(const input of [record.elements.offeredMl,record.elements.consumedMl])input.max=metric?"10000":String(10000/milliLitersPerFluidOunce);
+}
+updateUnits(unitMode);
+units.addEventListener("change",()=>{prefs.saveUnits(units.value);updateUnits(units.value,true);timeline().catch(e=>message(status,e.message));});
 let all=[],cursor=null,range=null,timelineVersion=0, pending=null;
 const deviceZone=Intl.DateTimeFormat().resolvedOptions().timeZone;
 $("new-profile").elements.timezone.value=deviceZone||"America/Los_Angeles";
@@ -111,10 +140,10 @@ $("kind").addEventListener("change",updateKinds);
 updateKinds();
 function describe(e){
   const d=e.details;
-  if(e.kind==="feeding")return "Feeding: "+(d.consumedMl==null?"consumed amount not recorded":d.consumedMl+" mL drank"+(d.certainty==="estimated"?" (estimated)":""))+(d.offeredMl==null?"":"; "+d.offeredMl+" mL offered");
+  if(e.kind==="feeding")return "Feeding: "+(d.consumedMl==null?"consumed amount not recorded":milkText(d.consumedMl,unitMode)+" drank"+(d.certainty==="estimated"?" (estimated)":""))+(d.offeredMl==null?"":"; "+milkText(d.offeredMl,unitMode)+" offered");
   if(e.kind==="diaper")return "Diaper: "+d.type;
   if(e.kind==="sleep")return "Sleep: "+(d.endedAt?"end recorded":"end not recorded");
-  if(e.kind==="weight")return "Weight: "+d.value+" "+d.unit;
+  if(e.kind==="weight")return "Weight: "+weightText(d.value,d.unit,unitMode);
   return "Observation";
 }
 async function timeline(reset=true){
@@ -174,7 +203,10 @@ async function load(preferred){
   profile.replaceChildren();
   for(const p of all){const option=document.createElement("option");option.value=p.id;option.textContent=p.label;profile.append(option);}
   profile.disabled=all.length===0;
-  if(all.some(p=>p.id===preferred))profile.value=preferred;
+  const recent=preferred||prefs.profile();
+  if(all.some(p=>p.id===recent))profile.value=recent;
+  else if(all.some(p=>p.webOnly))profile.value=all.find(p=>p.webOnly).id;
+  prefs.saveProfile(profile.value);
   await show();
 }
 const bind=(target,fn,onError=status)=>{target.addEventListener("submit",async e=>{
@@ -195,23 +227,24 @@ bind($("mcp-access"),async()=>{
 bind($("record"),async d=>{
   const p=active();if(!p?.webOnly)throw Error("Select a web-only profile.");
   const raw=Object.fromEntries(d), kind=d.get("kind");
-  const fingerprint=JSON.stringify([p.id,raw]);
+  const fingerprint=JSON.stringify([p.id,unitMode,raw]);
   if(!pending||pending.fingerprint!==fingerprint){
     let details={};
     const num=n=>d.get(n)===""||d.get(n)===null?undefined:Number(d.get(n));
-    if(kind==="feeding")details={offeredMl:num("offeredMl"),consumedMl:num("consumedMl"),certainty:num("consumedMl")===undefined?"unknown":d.get("certainty")};
+    const asMl=v=>v===undefined?v:unitMode==="metric"?v:Number((v*milliLitersPerFluidOunce).toFixed(6));
+    if(kind==="feeding")details={offeredMl:asMl(num("offeredMl")),consumedMl:asMl(num("consumedMl")),certainty:num("consumedMl")===undefined?"unknown":d.get("certainty")};
     if(kind==="diaper")details={type:d.get("type")};
     if(kind==="sleep")details={endedAt:d.get("endedAt")?new Date(d.get("endedAt")).toISOString():undefined};
     if(kind==="weight")details={value:num("value"),unit:d.get("unit")};
     pending={fingerprint,input:{childId:p.id,idempotencyKey:crypto.randomUUID(),event:{kind,occurredAt:d.get("occurredAt")?new Date(d.get("occurredAt")).toISOString():new Date().toISOString(),details}}};
   }
   await run("record",pending.input);pending=null;
-  const keep=kind;$("record").reset();$("kind").value=keep;updateKinds();message($("entry-status"),"Saved.");
+  const keep=kind;$("record").reset();$("kind").value=keep;updateUnits(unitMode);updateKinds();message($("entry-status"),"Saved.");
   try{await timeline();}catch(err){message($("entry-status"),"Saved. Couldn’t refresh the list: "+err.message);}
 },$("entry-status"));
-profile.addEventListener("change",()=>{message(status,"");show().catch(e=>message(status,e.message));});
+profile.addEventListener("change",()=>{prefs.saveProfile(profile.value);message(status,"");show().catch(e=>message(status,e.message));});
 $("more").addEventListener("click",()=>timeline(false).catch(e=>message(status,e.message)));
-$("signout").addEventListener("click",async()=>{try{await run("sign-out",{});location.assign("/sign-in");}catch(e){message(status,e.message);}});
+$("signout").addEventListener("click",async()=>{try{await run("sign-out",{});prefs.saveProfile(null);location.assign("/sign-in");}catch(e){message(status,e.message);}});
 load().catch(e=>message(status,e.message));
 `;
 
