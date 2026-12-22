@@ -77,9 +77,23 @@ test("Branded browser onboarding keeps the same passkey at the original issuer",
     const account=(await page.locator("#state").textContent()).split("\n")[0];
     assert.ok(relatedRequests>0,"Expected browser validation of the relying party's related-origin document");
 
+    async function action(name,target=page){
+      await target.locator("#manage-actions summary").click();
+      await target.locator("#manage-actions").getByRole("button",{name,exact:true}).click();
+    }
+    assert.equal(await page.locator("[data-manage-panel]:visible").count(),0);
+    if(process.env.MINA_DASHBOARD_SCREENSHOT){
+      await page.locator("#manage-actions summary").click();
+      await page.screenshot({path:process.env.MINA_DASHBOARD_SCREENSHOT+"-actions-open.png"});
+      await page.keyboard.press("Escape");
+    }
+    await action("New profile");
+    assert.equal(await page.locator("[data-manage-panel]:visible").count(),1);
     await page.getByLabel("Profile label").fill("Synthetic branded profile");
     await page.getByRole("button",{name:"Create profile"}).click();
     await page.getByText("Profile created",{exact:true}).waitFor({timeout:3000});
+    await action("Invite someone to Mina");
+    assert.equal(await page.locator("[data-manage-panel]:visible").count(),1);
     await page.getByRole("button",{name:"Create private account link"}).click();
     const href=await page.locator("#status a").getAttribute("href",{timeout:3000});
     assert.equal(new URL(href).origin,branded);
@@ -204,21 +218,32 @@ test("Branded browser onboarding keeps the same passkey at the original issuer",
     await page.getByLabel("Restore access to this profile").check();
     await page.getByRole("button",{name:"Restore profile"}).click();
     await page.getByText("Profile restored",{exact:true}).waitFor({timeout:3500});
+    await page.locator("#manage-actions summary").click();
+    await page.waitForFunction(()=>document.querySelector('[data-manage-action="archive"]').disabled);
+    assert.ok(await page.getByRole("button",{name:"Archived profiles",exact:true}).isDisabled());
+    await page.keyboard.press("Escape");
+    assert.equal(await page.locator("#manage-actions").getAttribute("open"),null);
     await page.goto(branded+"/log");
     await page.getByText("Feeding: 0 fl oz drank; 3.04 fl oz offered",{exact:true}).waitFor({timeout:3500});
-    await page.getByRole("button",{name:"Sign out"}).click();
+    assert.equal(await page.getByRole("button",{name:"Sign out"}).count(),0);
+    await page.goto(branded+"/manage");
+    await action("Sign out");
     await page.waitForURL(branded+"/sign-in",{timeout:4000});
     await page.goto(branded+"/log");
     await page.waitForURL(branded+"/sign-in#log",{timeout:4000});
     await page.getByRole("button",{name:"Sign in with a passkey"}).click();
     await page.waitForURL(branded+"/log",{timeout:5000});
-    await page.getByRole("button",{name:"Sign out"}).click();
+    assert.equal(await page.getByRole("button",{name:"Sign out"}).count(),0);
+    await page.goto(branded+"/manage");
+    await action("Sign out");
     await page.waitForURL(branded+"/sign-in",{timeout:4000});
     await page.getByRole("button",{name:"Sign in with a passkey"}).click();
     await page.waitForURL(branded+"/dashboard",{timeout:5000});
     await page.getByRole("heading",{name:"Care dashboard",exact:true}).waitFor({timeout:3500});
     await page.goto(branded+"/log");
-    await page.getByRole("button",{name:"Sign out"}).click();
+    assert.equal(await page.getByRole("button",{name:"Sign out"}).count(),0);
+    await page.goto(branded+"/manage");
+    await action("Sign out");
     await page.waitForURL(branded+"/sign-in",{timeout:4000});
 
     await page.goto(branded+"/manage#inviteProfile=1f63bbdd-c4fa-4ef4-8e43-49379c33cc89&inviteAccount=synthetic-caregiver");
@@ -233,10 +258,13 @@ test("Branded browser onboarding keeps the same passkey at the original issuer",
     assert.equal((await page.locator("#state").textContent()).split("\n")[0],account);
     await page.goto(branded+"/manage");
     assert.equal(await page.getByRole("heading",{name:"Email an account invitation"}).count(),0);
+    assert.equal(await page.getByRole("button",{name:"Create private account link"}).count(),0);
+    await action("Invite someone to Mina");
     assert.equal(await page.getByRole("button",{name:"Create private account link"}).count(),1);
     const postFromBrowser=(path,data)=>page.evaluate(async ({path,data})=>
       (await fetch(path,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(data)})).status,{path,data});
     assert.equal(await postFromBrowser("/manage/passkeys/register-options",{}),403);
+    await action("Backup passkey");
     await page.getByRole("button",{name:"Confirm current passkey"}).click();
     await page.getByText("Confirmed. Now choose your spare device or security key.",{exact:true}).waitFor({timeout:5500}).catch(async e=>{throw Error(await page.locator("#backup-status").textContent()||e.message);});
     await cdp.send("WebAuthn.removeVirtualAuthenticator",{authenticatorId:original});
@@ -262,6 +290,7 @@ test("Branded browser onboarding keeps the same passkey at the original issuer",
     await second.getByRole("heading",{name:"Privacy",exact:true}).waitFor({timeout:3500});
     assert.match(await second.locator("main").textContent(),/up to 30 days/);
     await second.goBack();
+    await action("Export profile",second);
     await second.locator("#export-profile").selectOption({label:"Synthetic branded profile"});
     const downloadPromise=second.waitForEvent("download");
     await second.getByRole("button",{name:"Download ZIP"}).click();
@@ -275,6 +304,7 @@ test("Branded browser onboarding keeps the same passkey at the original issuer",
     const image=exported.events.find(e=>e.photo);
     assert.ok(contents[image.photo].length>20);
     assert.ok(exported.events.some(e=>e.details.consumedMl>73&&e.details.consumedMl<75));
+    await action("Permanently delete profile",second);
     const deleteSelect=second.locator("#delete-profile");
     await deleteSelect.selectOption({label:"Another test profile"});
     const deletedId=await deleteSelect.inputValue();

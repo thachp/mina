@@ -25,14 +25,14 @@ const html='<!doctype html><html lang="en"><meta charset="utf-8"><meta name="vie
 '<fieldset id="weight" hidden disabled><legend>Weight</legend><label>Value <input name="value" type="number" inputmode="decimal" min="0.01" step="any" max="500" required></label><label>Unit <select name="unit"><option>lb</option><option>oz</option><option>kg</option></select></label></fieldset>'+
  '<fieldset id="length" hidden disabled><legend>Length</legend><label><span id="length-label">Length (in)</span><input name="lengthValue" type="number" inputmode="decimal" min="0.01" step="any" max="118.12" required></label><label>Measured at <select name="lengthSource" aria-label="Measured at"><option value="unknown">Not recorded</option><option value="home">Home</option><option value="clinic">Clinic</option></select></label></fieldset>'+
 '<button>Save event</button></form><p id="entry-status" role="status"></p></section>'+
-'<section id="timeline" hidden aria-labelledby="timeline-heading"><h2 id="timeline-heading">Recent entries</h2><p id="timezone"></p><p id="photo-status" role="status"></p><ol id="events"></ol><button type="button" id="more" hidden>Show older entries</button></section><p class="care-footer"><button type="button" id="signout">Sign out</button></p>'+
+'<section id="timeline" hidden aria-labelledby="timeline-heading"><h2 id="timeline-heading">Recent entries</h2><p id="timezone"></p><p id="photo-status" role="status"></p><ol id="events"></ol><button type="button" id="more" hidden>Show older entries</button></section>'+
 '</main>'+footer(true)+'</body></html>';
 
 const style=`
  .care-main>section{margin:.85rem 0;padding:clamp(.85rem,2.6vw,1.3rem);background:var(--surface);border:1px solid var(--line);border-radius:var(--radius)}
 form{display:grid;gap:.65rem} label{display:grid;gap:.25rem;font-weight:600} label:has(input[type=checkbox]){display:flex;align-items:flex-start;gap:.6rem}
 fieldset{display:grid;gap:.65rem;border:1px solid #d8dfd3;border-radius:8px;margin:0;padding:.75rem;min-width:0}
-.care-selectors{display:grid;gap:.45rem 1rem;grid-template-columns:minmax(0,2fr) minmax(0,1fr)}.care-selectors select{width:100%;min-width:0}.care-selectors label{font-size:.85rem;color:var(--muted)}@media(max-width:410px){.care-selectors{grid-template-columns:minmax(0,1fr)}}form button{justify-self:start}.entry-editor{margin:.6rem 0;border:1px solid var(--line);padding:.55rem .7rem;border-radius:.65rem}.edit-actions{display:flex;gap:.5rem;flex-wrap:wrap}.edit-actions button[type=button]{background:transparent;color:var(--green-dark);border-color:var(--line)}.edited-badge{margin-left:.55rem;font-size:.73rem;color:var(--muted);border:1px solid var(--line);padding:.1rem .3rem;border-radius:.4rem}.care-footer{margin-top:1.4rem}.care-footer button{background:transparent;color:var(--green-dark);border-color:var(--line)}
+.care-selectors{display:grid;gap:.45rem 1rem;grid-template-columns:minmax(0,2fr) minmax(0,1fr)}.care-selectors select{width:100%;min-width:0}.care-selectors label{font-size:.85rem;color:var(--muted)}@media(max-width:410px){.care-selectors{grid-template-columns:minmax(0,1fr)}}form button{justify-self:start}.entry-editor{margin:.6rem 0;border:1px solid var(--line);padding:.55rem .7rem;border-radius:.65rem}.edit-actions{display:flex;gap:.5rem;flex-wrap:wrap}.edit-actions button[type=button]{background:transparent;color:var(--green-dark);border-color:var(--line)}.edited-badge{margin-left:.55rem;font-size:.73rem;color:var(--muted);border:1px solid var(--line);padding:.1rem .3rem;border-radius:.4rem}
 input[type=checkbox]{margin-top:.32rem;width:1.15rem;height:1.15rem;flex-shrink:0}
 summary{cursor:pointer;color:#236044;font-weight:650} details{margin-top:1rem} details form{margin-top:.65rem}
 .entry-photo{display:block;max-width:min(100%,18rem);height:auto;margin:.5rem 0;border-radius:8px}.photo-controls{display:grid;gap:.4rem;margin:.5rem 0}
@@ -321,7 +321,6 @@ bind($("record"),async d=>{
 },$("entry-status"));
 profile.addEventListener("change",()=>{prefs.saveProfile(profile.value);message(status,"");show().catch(e=>message(status,e.message));});
 $("more").addEventListener("click",()=>timeline(false).catch(e=>message(status,e.message)));
-$("signout").addEventListener("click",async()=>{try{await run("sign-out",{});prefs.saveProfile(null);location.assign("/sign-in");}catch(e){message(status,e.message);}});
 load().catch(e=>message(status,e.message));
 `;
 
