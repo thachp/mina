@@ -92,8 +92,16 @@ test("Printable pediatrician report uses browser session, exact profile membersh
       assert.doesNotMatch(await page.locator("#care-timeline").textContent(),/private note/);
       assert.match(await page.locator("#weights").textContent(),/6.7 lb/);
       assert.match(await page.locator("#lengths").textContent(),/20 in · Clinic/);
-      const email=await page.getByRole("link",{name:"Email PDF"}).getAttribute("href");
-      assert.equal(email,"mailto:?subject=Care%20report&body=Please%20find%20the%20care%20report%20attached.");
+      assert.equal(await page.locator('a[href^="mailto:"]').count(),0);
+      const shareButton=page.getByRole("button",{name:"Share secure report link"});
+      assert.equal(await shareButton.isVisible(),true);
+      assert.equal(await page.locator("#secure-share").isVisible(),false);
+      await shareButton.click();
+      assert.equal(await shareButton.getAttribute("aria-expanded"),"true");
+      assert.equal(await page.getByLabel("Pediatrician email").isVisible(),true);
+      assert.equal(await page.locator("#share-form input[name=confirmed]").isChecked(),false);
+      await shareButton.click();
+      assert.equal(await page.locator("#secure-share").isVisible(),false);
       await page.emulateMedia({media:"print"});
       assert.equal(await page.locator(".report-controls").isVisible(),false);
       assert.equal(await page.locator("#report").isVisible(),true);
@@ -105,7 +113,7 @@ test("Printable pediatrician report uses browser session, exact profile membersh
       await page.getByLabel("From").fill("2020-11-02");
       assert.equal(await page.locator("#report").isVisible(),false);
       assert.equal(await page.getByRole("button",{name:"Print / Save PDF"}).isDisabled(),true);
-      assert.equal(await page.locator("#email").isVisible(),false);
+      assert.equal(await page.locator("#share-toggle").isVisible(),false);
       const draft=new URL(branded+"/reports");draft.hash=new URLSearchParams({shareProfile:id,shareFrom:"2020-11-01",shareTo:"2020-11-02",shareEmail:"doctor@example.test"}).toString();
       await page.goto(draft.href);
       await page.getByRole("heading",{name:"Synthetic report · Care report"}).waitFor();

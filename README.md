@@ -153,10 +153,8 @@ and length measurements. Today is marked partial; missing entries aren't zero.
 Reports do not include photos; observation notes are included only if explicitly selected. Access requires a signed-in
 active member, regardless of web-only or MCP mode. No new sharing grants are made.
 
-Use **Print / Save PDF** in the browser, then **Email report** to open a generic
-email draft, or use the secure link workflow below. Choose the recipient and attach the reviewed PDF manually. Mina
-does not attach care records automatically, and saved or emailed copies are outside
-Mina's access controls.
+Use **Print / Save PDF** for a local copy or **Share secure report link** for
+the secure email workflow below. Saved copies are outside Mina's access controls.
 
 ### Secure pediatrician report links
 
