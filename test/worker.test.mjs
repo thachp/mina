@@ -14,7 +14,7 @@ test("Cloudflare Worker: OAuth and MCP caregiver lifecycle",async()=>{
   const mf=new Miniflare(convertV4MiniflareOptions({modules:true,script:outputFiles[0].text,d1Databases:["DB"],compatibilityDate:"2026-12-17",compatibilityFlags:["nodejs_compat"],bindings:{BASE_URL:base,BETTER_AUTH_SECRET:randomBytes(32).toString("hex"),SETUP_CODE:setup,ALLOW_DCR:"true",MCP_PUBLIC_ORIGIN:branded,MCP_API_ORIGIN:api,ALLOWED_MCP_CALLBACKS:"https://client.example.test/callback"}}));
   try{
     const db=await mf.getD1Database("DB");
-    for(const file of ["0001_auth.sql","0002_events.sql","0003_account_enrollment.sql","0004_email_enrollment.sql","0005_web_only_profiles.sql","0006_profile_mcp_read_access.sql","0007_archived_profiles.sql","0008_care_entry_photos.sql","0009_backup_passkey_proof.sql","0010_event_revisions.sql","0011_profile_deletion.sql","0012_shared_sleep_timers.sql"]){
+    for(const file of ["0001_auth.sql","0002_events.sql","0003_account_enrollment.sql","0004_email_enrollment.sql","0005_web_only_profiles.sql","0006_profile_mcp_read_access.sql","0007_archived_profiles.sql","0008_care_entry_photos.sql","0009_backup_passkey_proof.sql","0010_event_revisions.sql","0011_profile_deletion.sql","0012_shared_sleep_timers.sql","0013_sleep_timer_recovery.sql"]){
       const sql=await readFile(new URL("../migrations/"+file,import.meta.url),"utf8");
       for(const stmt of sql.trim().split(/;\s*(?=create |alter |$)/i).filter(x=>x.trim())) await db.prepare(stmt).run();
     }
@@ -154,7 +154,26 @@ test("Cloudflare Worker: OAuth and MCP caregiver lifecycle",async()=>{
     assert.notEqual(newTimer.timerId,closed.timerId);
     assert.equal(value(await tool(apiToken,"end_sleep_timer",endArgs,api)).ended,false);
     assert.equal(value(await tool(apiToken,"get_sleep_timer",{childId},api)).timer.timerId,newTimer.timerId);
-    await tool(ownerApiToken,"end_sleep_timer",{childId,timerId:newTimer.timerId},api);
+    const unknown=value(await tool(ownerApiToken,"end_sleep_timer",{childId,timerId:newTimer.timerId,finish:"unknown"},api));
+    assert.equal(unknown.endedAt,null);
+    assert.equal(unknown.wakeTimeKnown,false);
+    assert.deepEqual(JSON.parse((await db.prepare("SELECT details FROM event WHERE id=?").bind(newTimer.timerId).first()).details),{});
+    assert.equal(value(await tool(ownerApiToken,"end_sleep_timer",{childId,timerId:newTimer.timerId},api)).wakeTimeKnown,false);
+    const forgotten=value(await tool(apiToken,"start_sleep_timer",{childId,idempotencyKey:randomUUID()},api));
+    const startedEarlier=new Date(Date.now()-2*3600000).toISOString(),wokeAt=new Date(Date.now()-3600000).toISOString();
+    await db.prepare("UPDATE sleep_timer SET started_at=? WHERE id=?").bind(startedEarlier,forgotten.timerId).run();
+    const blockedStart=value(await tool(ownerApiToken,"start_sleep_timer",{childId,idempotencyKey:randomUUID()},api));
+    assert.equal(blockedStart.reviewExistingTimer,true);
+    assert.equal(blockedStart.timerId,forgotten.timerId);
+    assert.equal((await tool(ownerApiToken,"end_sleep_timer",{childId,timerId:forgotten.timerId,finish:"at_time",wokeAt:new Date(Date.now()+3600000).toISOString()},api)).isError,true);
+    const remembered=value(await tool(ownerApiToken,"end_sleep_timer",{childId,timerId:forgotten.timerId,finish:"at_time",wokeAt,endEstimated:true},api));
+    assert.equal(remembered.endedAt,wokeAt);
+    assert.equal(remembered.endEstimated,true);
+    const recoveredNap=await db.prepare("SELECT occurred_at,recorded_at,details FROM event WHERE id=?").bind(remembered.eventId).first();
+    assert.equal(recoveredNap.occurred_at,startedEarlier);
+    assert.ok(recoveredNap.recorded_at>wokeAt);
+    assert.deepEqual(JSON.parse(recoveredNap.details),{endedAt:wokeAt,endEstimated:true});
+
     const list=await rpc(ownerToken,"tools/list");const listed=await list.text();assert.equal(list.status,200,listed);assert.match(listed,/query_events/);
     const time="2026-12-19T19:00:00Z";
     const ev={childId,idempotencyKey:randomUUID(),event:{kind:"feeding",occurredAt:time,details:{offeredMl:90,consumedMl:55,certainty:"measured"}}};

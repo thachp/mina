@@ -33,8 +33,8 @@ function careWindow(timezone:string,now:number){
 
 export function summarize(timezone:string,now:number,rows:Row[],latest:Row[],recentWeights:Row[],window=careWindow(timezone,now)){
   const {keys,bounds}=window;
-  const days=keys.slice(0,7).map(date=>({date,feeds:0,offeredMl:0,offeredCount:0,consumedMl:0,measured:0,estimated:0,unknown:0,wet:0,soiled:0,diapers:0,sleepMinutes:0,completedSleep:0,unendedSleep:0}));
-  const sleeps:Array<[number,number]>=[];
+  const days=keys.slice(0,7).map(date=>({date,feeds:0,offeredMl:0,offeredCount:0,consumedMl:0,measured:0,estimated:0,unknown:0,wet:0,soiled:0,diapers:0,sleepMinutes:0,estimatedSleepMinutes:0,completedSleep:0,unendedSleep:0}));
+  const sleeps:Array<[number,number]>=[],estimates:Array<[number,number]>=[];
   for(const row of rows){
     const ts=Date.parse(row.occurred_at);
     if(!Number.isFinite(ts)||ts>now)continue;
@@ -45,8 +45,9 @@ export function summarize(timezone:string,now:number,rows:Row[],latest:Row[],rec
     if(row.kind==="sleep"){
       const end=Date.parse(d.endedAt??"");
       if(Number.isFinite(end)&&end>ts&&end<=now){
-        if(day)day.completedSleep++;
-        if(end>bounds[0]&&ts<bounds[days.length])sleeps.push([Math.max(ts,bounds[0]),Math.min(end,bounds[days.length])]);
+        const estimated=d.startEstimated===true||d.endEstimated===true;
+        if(day&&!estimated)day.completedSleep++;
+        if(end>bounds[0]&&ts<bounds[days.length])(estimated?estimates:sleeps).push([Math.max(ts,bounds[0]),Math.min(end,bounds[days.length])]);
       }else if(day)day.unendedSleep++;
     }else if(day&&row.kind==="feeding"){
       day.feeds++;
@@ -60,18 +61,26 @@ export function summarize(timezone:string,now:number,rows:Row[],latest:Row[],rec
       if(d.type==="soiled"||d.type==="both")day.soiled++;
     }
   }
-  // Merge once, then divide non-overlapping intervals into calendar days.
-  const totals=days.map(()=>0);
-  let earliest=-Infinity,latestEnd=-Infinity;
-  const addInterval=(a:number,b:number)=>{
-    for(let i=0;i<days.length;i++)totals[i]+=Math.max(0,Math.min(b,bounds[i+1])-Math.max(a,bounds[i]));
+  // Merge intervals before splitting at local midnight. Known duration takes
+  // precedence over estimates where they overlap so no minute counts twice.
+  const merge=(intervals:Array<[number,number]>)=>{
+    const totals=days.map(()=>0);
+    let earliest=-Infinity,latestEnd=-Infinity;
+    const addInterval=(a:number,b:number)=>{
+      for(let i=0;i<days.length;i++)totals[i]+=Math.max(0,Math.min(b,bounds[i+1])-Math.max(a,bounds[i]));
+    };
+    for(const [a,b] of intervals.sort((x,y)=>x[0]-y[0])){
+      if(a>latestEnd){if(latestEnd>earliest)addInterval(earliest,latestEnd);earliest=a;}
+      latestEnd=Math.max(latestEnd,b);
+    }
+    if(latestEnd>earliest)addInterval(earliest,latestEnd);
+    return totals;
   };
-  for(const [a,b] of sleeps.sort((x,y)=>x[0]-y[0])){
-    if(a>latestEnd){if(latestEnd>earliest)addInterval(earliest,latestEnd);earliest=a;}
-    latestEnd=Math.max(latestEnd,b);
-  }
-  if(latestEnd>earliest)addInterval(earliest,latestEnd);
-  days.forEach((d,i)=>{d.sleepMinutes=Math.round(totals[i]/60_000);});
+  const known=merge(sleeps),inclusive=estimates.length?merge([...sleeps,...estimates]):known;
+  days.forEach((d,i)=>{
+    d.sleepMinutes=Math.round(known[i]/60_000);
+    d.estimatedSleepMinutes=Math.max(0,Math.round((inclusive[i]-known[i])/60_000));
+  });
   const weights:Weight[]=recentWeights.flatMap(r=>{const d=weightSchema.safeParse(JSON.parse(r.details));return d.success?[{at:r.occurred_at,...d.data}]:[];});
   const lastWeight=latest.find(r=>r.kind==="weight");
   const val=lastWeight?weightSchema.safeParse(JSON.parse(lastWeight.details)):null;
@@ -82,7 +91,7 @@ export function summarize(timezone:string,now:number,rows:Row[],latest:Row[],rec
 const page='<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Wilhelmina · Dashboard</title><link rel="stylesheet" href="'+styleRoute+'"><link rel="stylesheet" href="/dashboard.css"><script src="/dashboard.js" defer></script><body>'+navigation("dashboard")+'<main>'+
 '<section class="dashboard-head">'+heading("Care dashboard","AT A GLANCE","Today’s care and the last seven days.")+
 '<div class="dashboard-filters panel"><label for="profile">Care profile</label><select id="profile"></select><label for="unit">Units</label><select id="unit"><option value="us">US (fl oz, lb)</option><option value="metric">Metric (mL, kg)</option></select><button id="refresh">Refresh</button></div><p id="status" role="status">Loading your profiles…</p></section>'+
-'<div id="report" hidden><div class="section-title"><h2>Today</h2><p id="zone"></p></div><div id="cards" class="cards"></div><section class="panel history"><h2>Last 7 days</h2><p>Milk includes estimated amounts. “Both” diapers count in both columns.</p><table><caption class="sr">Daily amounts and care totals</caption><thead><tr><th scope="col">Day</th><th scope="col">Milk</th><th scope="col">Wet</th><th scope="col">Soiled</th><th scope="col">Sleep</th></tr></thead><tbody id="days"></tbody></table><p class="note">A dash means no usable amount was logged. Sleep includes completed sessions only; overlaps count once.</p></section><section class="panel weights"><h2>Recent weights</h2><p>Recorded measurements from the last 30 days, up to 30 entries.</p><ul id="weights"></ul></section></div></main>'+footer(true)+'</body></html>';
+'<div id="report" hidden><div class="section-title"><h2>Today</h2><p id="zone"></p></div><div id="cards" class="cards"></div><section class="panel history"><h2>Last 7 days</h2><p>Milk includes estimated amounts. “Both” diapers count in both columns.</p><table><caption class="sr">Daily amounts and care totals</caption><thead><tr><th scope="col">Day</th><th scope="col">Milk</th><th scope="col">Wet</th><th scope="col">Soiled</th><th scope="col">Sleep</th></tr></thead><tbody id="days"></tbody></table><p class="note">A dash means no usable amount was logged. Sleep excludes unknown wake-up times. A ~ marks an estimated duration; overlaps count once.</p></section><section class="panel weights"><h2>Recent weights</h2><p>Recorded measurements from the last 30 days, up to 30 entries.</p><ul id="weights"></ul></section></div></main>'+footer(true)+'</body></html>';
 const css=`
 .dashboard-head{margin-bottom:1.2rem}.dashboard-filters{display:grid;grid-template-columns:minmax(0,2fr) minmax(0,1fr) auto;grid-template-areas:"profile-label units-label ." "profile units refresh";gap:.25rem .65rem;align-items:end}.dashboard-filters label{font-size:.83rem;color:var(--muted)}.dashboard-filters label[for=profile]{grid-area:profile-label}.dashboard-filters label[for=unit]{grid-area:units-label}.dashboard-filters select{width:100%;min-width:0}.dashboard-filters #profile{grid-area:profile}.dashboard-filters #unit{grid-area:units}.dashboard-filters #refresh{grid-area:refresh}.dashboard-head [role=status]{color:var(--muted);margin:.5rem 0 0}.section-title{display:flex;align-items:baseline;justify-content:space-between;gap:.5rem;flex-wrap:wrap;margin:0 0 .6rem}.section-title h2,.section-title p{margin:0}#zone{color:var(--muted);font-size:.78rem;overflow-wrap:anywhere}
 .cards{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:.72rem;margin-bottom:1rem}.card{min-width:0}.card h3{font:700 .88rem system-ui,sans-serif;margin:.22rem 0 .45rem}.card strong{display:block;font:700 clamp(1.25rem,3.8vw,1.92rem)/1.05 Georgia,serif;letter-spacing:-.025em}.card strong.missing{color:var(--muted);font:650 1.1rem/1.1 system-ui,sans-serif;letter-spacing:0}.card p,.note,.history>p,.weights>p{font-size:.86rem;color:var(--muted);margin:.45rem 0}.card p:last-child{margin:0}.card .card-note{margin:.52rem 0 .22rem}.card .card-time{font-size:.78rem;color:var(--green-dark)}.tag{display:inline-flex;align-items:center;padding:.15rem .5rem;font-weight:700;font-size:.7rem;border-radius:99px;background:#e5eee4;color:#365d48}.card:nth-child(2) .tag{background:#f5eadd;color:#765334}.card:nth-child(3) .tag{background:#eae9f4;color:#514b70}.card:nth-child(4) .tag{background:#e5edf3;color:#315772}
@@ -112,7 +121,7 @@ function draw(b){
   const cards=[
     ["Feeding","Milk drank today",t.measured+t.estimated?fluid(t.consumedMl):null,tags(t.feeds?t.feeds+" "+(t.feeds===1?"feeding":"feedings"):"",t.estimated?t.estimated+" estimated":"",t.unknown?t.unknown+" unknown":""),stamp(b.lastFeeding)],
     ["Diapers","Diaper changes",t.diapers?String(t.diapers):null,t.diapers?t.wet+" wet · "+t.soiled+" soiled":"",stamp(b.lastDiaper)],
-    ["Sleep","Completed sleep",t.sleepMinutes||t.completedSleep?mins(t.sleepMinutes):null,t.unendedSleep?t.unendedSleep+" without an end time":"",null],
+    ["Sleep","Completed sleep",t.sleepMinutes||t.completedSleep?mins(t.sleepMinutes):t.estimatedSleepMinutes?"~"+mins(t.estimatedSleepMinutes):null,tags(t.estimatedSleepMinutes?(t.sleepMinutes?"+ ~"+mins(t.estimatedSleepMinutes)+" estimated":"Estimated"):"",t.unendedSleep?t.unendedSleep+" without a wake-up time":""),null],
     ["Weight","Last weight",weight?weightText(weight.value,weight.unit,unit.value):null,"",weight?time.format(new Date(weight.at)):null]
   ];
   $("cards").replaceChildren(...cards.map(([group,label,value,note,when])=>{
@@ -126,7 +135,7 @@ function draw(b){
     const name=el("th",d===t?"Today":date.format(new Date(d.date+"T00:00:00Z")));name.scope="row";
     const milk=el("td",d.measured+d.estimated?fluid(d.consumedMl):"—");
     if(d.measured+d.estimated){const meter=el("meter");meter.min=0;meter.max=high;meter.value=d.consumedMl;meter.setAttribute("aria-hidden","true");milk.append(meter);}
-    row.append(name,milk,el("td",d.diapers?d.wet:"—"),el("td",d.diapers?d.soiled:"—"),el("td",d.sleepMinutes||d.completedSleep?mins(d.sleepMinutes):"—"));return row;
+    row.append(name,milk,el("td",d.diapers?d.wet:"—"),el("td",d.diapers?d.soiled:"—"),el("td",d.sleepMinutes||d.completedSleep?mins(d.sleepMinutes)+(d.estimatedSleepMinutes?" + ~"+mins(d.estimatedSleepMinutes):""):d.estimatedSleepMinutes?"~"+mins(d.estimatedSleepMinutes):"—"));return row;
   }));
   $("weights").replaceChildren(...(b.weights.length?b.weights.map(w=>el("li",weightText(w.value,w.unit,unit.value)+" · "+time.format(new Date(w.at)))):[el("li","No weight entries in this period.")]));
   $("report").hidden=false;

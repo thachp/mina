@@ -118,3 +118,9 @@ profile. Either current caregiver can end it, creating one sleep entry.
 Retries reuse the same timer; a delayed stop cannot close a newer timer.
 An active timer is not evidence the child is still asleep. Private browser
 profiles and read-only MCP grants are unchanged.
+
+Forgotten sleep timers can be ended now, at a reported earlier wake-up time,
+or with the wake-up time unknown. Approximate start/end times are marked as
+estimates; the dashboard counts estimated duration separately from known
+duration and excludes entries without a wake-up time. A duplicate start asks
+the agent to review the already-running timer instead of creating another.

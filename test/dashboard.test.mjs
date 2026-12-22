@@ -26,3 +26,17 @@ test("Care dashboard follows Pacific calendar days across DST without inventing 
   assert.equal(out.lastWeight.value,7.3);
   assert.equal(out.days[0].measured,0);
 });
+
+test("Sleep totals separate estimates from known time and exclude an unknown end",()=>{
+  const now=Date.parse("2026-12-22T23:00:00Z");
+  const rows=[
+    row("sleep","2026-12-22T18:00:00Z",{endedAt:"2026-12-22T19:00:00Z"}),
+    row("sleep","2026-12-22T18:30:00Z",{endedAt:"2026-12-22T19:30:00Z",endEstimated:true}),
+    row("sleep","2026-12-22T19:00:00Z",{endedAt:"2026-12-22T19:15:00Z",startEstimated:true}),
+    row("sleep","2026-12-22T20:00:00Z",{})
+  ];
+  const last=summarize("America/Los_Angeles",now,rows,[],[]).days.at(-1);
+  assert.equal(last.sleepMinutes,60);
+  assert.equal(last.estimatedSleepMinutes,30);
+  assert.equal(last.unendedSleep,1);
+});

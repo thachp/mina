@@ -21,7 +21,7 @@ const html='<!doctype html><html lang="en"><meta charset="utf-8"><meta name="vie
 '<label><span id="drank-label">Drank (fl oz, optional)</span><input name="consumedMl" type="number" inputmode="decimal" min="0" step="any" max="10000"></label>'+
 '<label>Amount drunk <select name="certainty"><option value="measured">Measured</option><option value="estimated">Estimated</option><option value="unknown">Unknown</option></select></label><p class="help">Leave drank blank if you don’t know. Use 0 only when you know nothing was drunk.</p></fieldset>'+
 '<fieldset id="diaper" hidden disabled><legend>Diaper</legend><label>Type <select name="type"><option value="wet">Wet</option><option value="soiled">Soiled</option><option value="both">Both</option></select></label></fieldset>'+
-'<fieldset id="sleep" hidden disabled><legend>Sleep</legend><label>Ended at (optional, device’s time zone) <input name="endedAt" type="datetime-local"></label></fieldset>'+
+'<fieldset id="sleep" hidden disabled><legend>Sleep</legend><label>Ended at (optional, device’s time zone) <input name="endedAt" type="datetime-local"></label><label><input name="startEstimated" type="checkbox"> Start time is approximate</label><label><input name="endEstimated" type="checkbox"> Wake-up time is approximate</label></fieldset>'+
 '<fieldset id="weight" hidden disabled><legend>Weight</legend><label>Value <input name="value" type="number" inputmode="decimal" min="0.01" step="any" max="500" required></label><label>Unit <select name="unit"><option>lb</option><option>oz</option><option>kg</option></select></label></fieldset>'+
 '<button>Save event</button></form><p id="entry-status" role="status"></p></section>'+
 '<section id="timeline" hidden aria-labelledby="timeline-heading"><h2 id="timeline-heading">Recent entries</h2><p id="timezone"></p><p id="photo-status" role="status"></p><ol id="events"></ol><button type="button" id="more" hidden>Show older entries</button></section><p class="care-footer"><button type="button" id="signout">Sign out</button></p>'+
@@ -142,7 +142,7 @@ function describe(e){
   const d=e.details;
   if(e.kind==="feeding")return "Feeding: "+(d.consumedMl==null?"consumed amount not recorded":milkText(d.consumedMl,unitMode)+" drank"+(d.certainty==="estimated"?" (estimated)":""))+(d.offeredMl==null?"":"; "+milkText(d.offeredMl,unitMode)+" offered");
   if(e.kind==="diaper")return "Diaper: "+d.type;
-  if(e.kind==="sleep")return "Sleep: "+(d.endedAt?"end recorded":"end not recorded");
+  if(e.kind==="sleep")return "Sleep: "+(d.endedAt?"end recorded":"wake-up time unknown")+(d.startEstimated||d.endEstimated?" (estimated time)":"");
   if(e.kind==="weight")return "Weight: "+weightText(d.value,d.unit,unitMode);
   return "Observation";
 }
@@ -169,10 +169,15 @@ function editControls(e,p){
     field("certainty","Amount certainty",base.certainty,undefined,[["measured","Measured"],["estimated","Estimated"],["unknown","Unknown"]]);
   }
   if(e.kind==="diaper")field("type","Diaper type",base.type,undefined,[["wet","Wet"],["soiled","Soiled"],["both","Both"]]);
-  if(e.kind==="sleep")field("endedAt","Ended (this device’s time zone)",local(base.endedAt),"datetime-local");
+  if(e.kind==="sleep"){
+    field("endedAt","Ended (this device’s time zone)",local(base.endedAt),"datetime-local");
+    for(const [key,title] of [["startEstimated","Start time is approximate"],["endEstimated","Wake-up time is approximate"]]){
+      const input=field(key,title,undefined,"checkbox");input.checked=!!base[key];fields[key].checked=input.checked;
+    }
+  }
   if(e.kind==="weight")field("value","Weight ("+weightUnit+")",Number(weightFromKg(weightToKg(base.value,base.unit),weightUnit).toFixed(6)),"number").required=true;
   const actions=document.createElement("div"),save=document.createElement("button"),cancel=document.createElement("button");
-  actions.className="edit-actions";save.textContent="Save correction";cancel.type="button";cancel.textContent="Cancel";cancel.addEventListener("click",()=>{for(const f of Object.values(fields))f.input.value=f.initial;menu.open=false;});
+  actions.className="edit-actions";save.textContent="Save correction";cancel.type="button";cancel.textContent="Cancel";cancel.addEventListener("click",()=>{for(const f of Object.values(fields)){if(f.input.type==="checkbox")f.input.checked=f.checked;else f.input.value=f.initial;}menu.open=false;});
   actions.append(save,cancel);form.append(actions,status);
   form.addEventListener("submit",async ev=>{
     ev.preventDefault();if(save.disabled)return;
@@ -186,7 +191,11 @@ function editControls(e,p){
       else if(changed("certainty")||details.certainty==="unknown")details.certainty=val("certainty");
     }
     if(e.kind==="diaper"&&changed("type"))details.type=val("type");
-    if(e.kind==="sleep"&&changed("endedAt"))details.endedAt=times("endedAt");
+    if(e.kind==="sleep"){
+      if(changed("endedAt"))details.endedAt=times("endedAt");
+      if(fields.startEstimated.input.checked!==!!base.startEstimated)details.startEstimated=fields.startEstimated.input.checked||undefined;
+      if(!details.endedAt||fields.endEstimated.input.checked!==!!base.endEstimated)details.endEstimated=details.endedAt&&fields.endEstimated.input.checked?true:undefined;
+    }
     if(e.kind==="weight"&&changed("value")){details.value=Number(val("value"));details.unit=weightUnit;}
     save.disabled=true;status.textContent="";
     try{
@@ -287,7 +296,7 @@ bind($("record"),async d=>{
     const asMl=v=>v===undefined?v:unitMode==="metric"?v:Number((v*milliLitersPerFluidOunce).toFixed(6));
     if(kind==="feeding")details={offeredMl:asMl(num("offeredMl")),consumedMl:asMl(num("consumedMl")),certainty:num("consumedMl")===undefined?"unknown":d.get("certainty")};
     if(kind==="diaper")details={type:d.get("type")};
-    if(kind==="sleep")details={endedAt:d.get("endedAt")?new Date(d.get("endedAt")).toISOString():undefined};
+    if(kind==="sleep")details={endedAt:d.get("endedAt")?new Date(d.get("endedAt")).toISOString():undefined,startEstimated:d.has("startEstimated")||undefined,endEstimated:d.has("endEstimated")&&d.get("endedAt")?true:undefined};
     if(kind==="weight")details={value:num("value"),unit:d.get("unit")};
     pending={fingerprint,input:{childId:p.id,idempotencyKey:crypto.randomUUID(),event:{kind,occurredAt:d.get("occurredAt")?new Date(d.get("occurredAt")).toISOString():new Date().toISOString(),details}}};
   }

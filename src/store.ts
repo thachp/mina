@@ -14,7 +14,7 @@ const time = { occurredAt: instant };
 const careEvent=z.discriminatedUnion("kind", [
     z.object({...time,kind:z.literal("feeding"),details:drink}).strict(),
     z.object({...time,kind:z.literal("diaper"),details:z.object({type:z.enum(["wet","soiled","both"])}).strict()}).strict(),
-    z.object({...time,kind:z.literal("sleep"),details:z.object({endedAt:instant.optional()}).strict()}).strict(),
+    z.object({...time,kind:z.literal("sleep"),details:z.object({endedAt:instant.optional(),startEstimated:z.boolean().optional(),endEstimated:z.boolean().optional()}).strict().refine(d=>!d.endEstimated||!!d.endedAt,"An estimated end requires a time")}).strict(),
     z.object({...time,kind:z.literal("weight"),details:z.object({value:z.number().positive().max(500),unit:z.enum(["kg","lb","oz"])}).strict()}).strict(),
     z.object({...time,kind:z.literal("observation"),details:z.object({note:z.string().trim().min(1).max(500)}).strict()}).strict(),
   ]);

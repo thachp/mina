@@ -3,12 +3,20 @@ import {Failure} from "./store.ts";
 
 export const sleepStatusInput=z.object({childId:z.uuid()}).strict();
 export const startSleepInput=sleepStatusInput.extend({idempotencyKey:z.uuid()}).strict();
-export const endSleepInput=sleepStatusInput.extend({timerId:z.uuid()}).strict();
-type Timer={id:string;started_at:string;ended_at:string|null};
+const stopInput=sleepStatusInput.extend({timerId:z.uuid()});
+export const endSleepInput=z.union([
+  stopInput.extend({finish:z.literal("now").optional()}).strict(),
+  stopInput.extend({finish:z.literal("at_time"),wokeAt:z.iso.datetime({offset:true}),endEstimated:z.boolean().optional()}).strict(),
+  stopInput.extend({finish:z.literal("unknown")}).strict(),
+]);
+type Timer={id:string;started_at:string;ended_at:string|null;end_unknown?:number;end_estimated?:number};
 // Read-only MCP grants do not enable timer actions or disclose active timers.
 const member="EXISTS(SELECT 1 FROM child c JOIN membership m ON m.child_id=c.id WHERE c.id=? AND c.archived_at IS NULL AND c.web_only=0 AND m.actor_id=?)";
 const forbidden=()=>new Failure(403,"Sleep timer unavailable. Check profile access or use an MCP-enabled profile.");
-const result=(t:Timer)=>({timerId:t.id,startedAt:t.started_at,endedAt:t.ended_at,status:t.ended_at?"ended":"running",...(t.ended_at?{eventId:t.id}:{})});
+const result=(t:Timer)=>({
+  timerId:t.id,startedAt:t.started_at,endedAt:t.end_unknown?null:t.ended_at,status:t.ended_at?"ended":"running",
+  ...(t.ended_at?{eventId:t.id,wakeTimeKnown:!t.end_unknown,endEstimated:!!t.end_estimated}:{})
+});
 
 export function sleepTimers(db:D1Database,actor:string){
   const sql=(s:string,...args:(string|number)[])=>db.prepare(s).bind(...args);
@@ -34,27 +42,32 @@ export function sleepTimers(db:D1Database,actor:string){
         sql(`INSERT INTO sleep_timer_request(child_id,actor_id,key,timer_id)
           SELECT ?,?,?,id FROM sleep_timer WHERE child_id=? AND ended_at IS NULL AND ${member}
           ON CONFLICT DO NOTHING`,childId,actor,key,childId,childId,actor),
-        sql(`SELECT t.id,t.started_at,t.ended_at FROM sleep_timer_request r JOIN sleep_timer t ON t.id=r.timer_id
+        sql(`SELECT t.id,t.started_at,t.ended_at,t.end_unknown,t.end_estimated FROM sleep_timer_request r JOIN sleep_timer t ON t.id=r.timer_id
           WHERE r.child_id=? AND r.actor_id=? AND r.key=? AND ${member}`,childId,actor,key,childId,actor)
       ]);
       if(!found.results[0])throw forbidden();
-      return {...result(found.results[0]),started:!!insert.results.length};
+      return {...result(found.results[0]),started:!!insert.results.length,reviewExistingTimer:!insert.results.length&&!found.results[0].ended_at};
     },
     async end(input:unknown){
-      const {childId,timerId}=endSleepInput.parse(input);
+      const inputResolved=endSleepInput.parse(input),{childId,timerId}=inputResolved;
       const now=new Date().toISOString(),eventKey=crypto.randomUUID();
+      const wake=inputResolved.finish==="at_time"?new Date(inputResolved.wokeAt).toISOString():now;
+      if(wake>now)throw new Failure(400,"Wake-up time cannot be in the future.");
+      const unknown=inputResolved.finish==="unknown"?1:0,estimated=inputResolved.finish==="at_time"&&inputResolved.endEstimated?1:0;
       const [closed,,found]=await db.batch<Timer>([
-        sql(`UPDATE sleep_timer SET ended_at=?,ended_by=?
-          WHERE id=? AND child_id=? AND ended_at IS NULL AND started_at<? AND ${member} RETURNING id`,now,actor,timerId,childId,now,childId,actor),
+        sql(`UPDATE sleep_timer SET ended_at=?,ended_by=?,end_unknown=?,end_estimated=?,closed_at=?
+          WHERE id=? AND child_id=? AND ended_at IS NULL AND started_at<? AND ${member} RETURNING id`,wake,actor,unknown,estimated,now,timerId,childId,wake,childId,actor),
         sql(`INSERT INTO event(id,child_id,actor_id,kind,occurred_at,recorded_at,key,details)
-          SELECT id,child_id,started_by,'sleep',started_at,ended_at,?,json_object('endedAt',ended_at)
+          SELECT id,child_id,started_by,'sleep',started_at,COALESCE(closed_at,ended_at),?,
+            CASE WHEN end_unknown=1 THEN '{}' WHEN end_estimated=1 THEN json_object('endedAt',ended_at,'endEstimated',json('true'))
+            ELSE json_object('endedAt',ended_at) END
           FROM sleep_timer WHERE id=? AND child_id=? AND ended_at IS NOT NULL AND ${member}
           ON CONFLICT(id) DO NOTHING`,eventKey,timerId,childId,childId,actor),
-        sql(`SELECT id,started_at,ended_at FROM sleep_timer WHERE id=? AND child_id=? AND ${member}`,timerId,childId,childId,actor),
+        sql(`SELECT id,started_at,ended_at,end_unknown,end_estimated FROM sleep_timer WHERE id=? AND child_id=? AND ${member}`,timerId,childId,childId,actor),
       ]);
       const timer=found.results[0];
       if(!timer)throw forbidden();
-      if(!timer.ended_at)throw new Failure(409,"The timer just started. Try ending it again in a moment.");
+      if(!timer.ended_at)throw new Failure(409,inputResolved.finish==="at_time"?"Wake-up time must be after the timer start. If the actual start was different, check and correct the sleep entry after closing the timer.":"The timer just started. Try ending it again in a moment.");
       return {...result(timer),ended:!!closed.results.length};
     }
   };
