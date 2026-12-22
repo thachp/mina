@@ -49,13 +49,13 @@ export function tracker(db: D1Database, actor: string, channel:"manage"|"mcp"|"w
   const stmt = (sql: string,...args: (string | number)[])=>db.prepare(sql).bind(...args);
   const active=" AND c.archived_at IS NULL";
   const owner="EXISTS(SELECT 1 FROM membership WHERE child_id=? AND actor_id=? AND role='owner')";
-  const mode=active+(channel==="mcp"?" AND c.web_only=0":channel==="web"?" AND c.web_only=1":"");
+  const mode=active+(channel==="mcp"?" AND c.web_only=0":"");
   const connected = `EXISTS(SELECT 1 FROM "oauthConsent" o JOIN "oauthClient" oc ON oc."clientId"=o."clientId"
       WHERE o."userId"=m.actor_id AND o."clientId"=? AND COALESCE(oc.disabled,0)=0
       AND EXISTS(SELECT 1 FROM json_each(o.scopes) WHERE value='mcp:access'))`;
   const readGrant = `m.role='owner' AND ${connected} AND EXISTS(SELECT 1 FROM profile_mcp_read_access g
       WHERE g.child_id=c.id AND g.actor_id=m.actor_id AND g.client_id=?)`;
-  // Browser members may read either profile mode. Mutation predicates still use mode.
+  // Browser members can read and write either active profile mode; MCP access is unchanged.
   const readMode=channel==="web"?active:channel==="mcp"&&connection?active+` AND (c.web_only=0 OR (${readGrant}))`:mode;
   const readArgs=channel==="mcp"&&connection?[connection,connection]:[];
   const access=(childCondition:string,reading=false)=>"EXISTS(SELECT 1 FROM membership m JOIN child c ON c.id=m.child_id WHERE "+childCondition+" AND m.actor_id=?"+(reading?readMode:mode)+")";

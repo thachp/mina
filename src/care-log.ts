@@ -238,8 +238,8 @@ async function timeline(reset=true){
     if(e.kind==="sleep"&&e.details.endedAt){
       const end=document.createElement("span");end.textContent=" · Ended "+format.format(new Date(e.details.endedAt));li.append(end);
     }
-    if(p.webOnly&&e.canEdit)li.append(editControls(e,p));
-    if(p.webOnly||e.hasPhoto)li.append(photoControls(e,timeline,!p.webOnly));events.append(li);
+    if(e.canEdit)li.append(editControls(e,p));
+    li.append(photoControls(e,timeline));events.append(li);
   }
   if(reset&&!result.events.length){const li=document.createElement("li");li.textContent="Nothing logged in this period.";events.append(li);}
   cursor=result.nextCursor;$("more").hidden=!cursor;
@@ -255,10 +255,10 @@ function syncMcp(){
 $("mcp-connection").addEventListener("change",syncMcp);
 async function show(){
   ++timelineVersion;
-  const p=active(), allowed=!!p?.webOnly;
-  $("protect-settings").hidden=!!(!p||allowed||p.role!=="owner");$("protect-settings").open=false;$("protect-ok").checked=false;
-  $("entry").hidden=!allowed;$("timeline").hidden=!p;$("more").hidden=true;events.replaceChildren();cursor=null;message($("timezone"),p?"Loading entries…":"");
-  message($("mode"),!p?"Create a profile, or ask its owner to share one.":allowed?"Web-only. Only signed-in caregivers on this website can use this log.":"MCP access is currently enabled. View your shared care log here and add entries through your connected agent.");
+  const p=active();
+  $("protect-settings").hidden=!!(!p||p.webOnly||p.role!=="owner");$("protect-settings").open=false;$("protect-ok").checked=false;
+  $("entry").hidden=!p;$("timeline").hidden=!p;$("more").hidden=true;events.replaceChildren();cursor=null;message($("timezone"),p?"Loading entries…":"");
+  message($("mode"),!p?"Create a profile, or ask its owner to share one.":p.webOnly?"Web-only. Only signed-in caregivers on this website can use this log.":"MCP access is currently enabled. Log and correct entries here or through your connected agent. Changes appear in the same shared timeline.");
   message($("entry-status"),"");
   $("mcp").hidden=true;
   if(p?.webOnly&&p.role==="owner"){
@@ -300,7 +300,7 @@ bind($("mcp-access"),async()=>{
   await show();message(status,enabled?"Read access allowed for the selected connection.":"Read access turned off.");
 });
 bind($("record"),async d=>{
-  const p=active();if(!p?.webOnly)throw Error("Select a web-only profile.");
+  const p=active();if(!p)throw Error("Select a care profile.");
   const raw=Object.fromEntries(d), kind=d.get("kind");
   const fingerprint=JSON.stringify([p.id,unitMode,raw]);
   if(!pending||pending.fingerprint!==fingerprint){
