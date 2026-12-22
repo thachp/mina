@@ -31,7 +31,7 @@ test("Branded browser onboarding keeps the same passkey at the original issuer",
       BASE_URL:canonical,MCP_PUBLIC_ORIGIN:branded,BETTER_AUTH_SECRET:randomBytes(32).toString("hex"),SETUP_CODE:setup
     }}));
     const db=await mf.getD1Database("DB");
-    for(const file of ["0001_auth.sql","0002_events.sql","0003_account_enrollment.sql","0004_email_enrollment.sql"]){
+    for(const file of ["0001_auth.sql","0002_events.sql","0003_account_enrollment.sql","0004_email_enrollment.sql","0005_web_only_profiles.sql"]){
       const sql=await readFile(new URL("../migrations/"+file,import.meta.url),"utf8");
       for(const stmt of sql.trim().split(/;\s*(?=create |alter |$)/i).filter(x=>x.trim())) await db.prepare(stmt).run();
     }
@@ -83,6 +83,20 @@ test("Branded browser onboarding keeps the same passkey at the original issuer",
     const href=await page.locator("#status a").getAttribute("href",{timeout:3000});
     assert.equal(new URL(href).origin,branded);
     assert.match(new URL(href).hash,/^#[a-f0-9]{64}$/);
+
+    await page.goto(branded+"/log");
+    await page.getByRole("heading",{name:"Private care log"}).waitFor({timeout:3500});
+    await page.getByText("MCP access is currently enabled.",{exact:false}).waitFor({timeout:3500});
+    await page.getByLabel("I understand this turns off MCP access to this profile.",{exact:false}).check();
+    await page.getByRole("button",{name:"Make this profile web-only"}).click();
+    await page.getByLabel("Offered (mL, optional)",{exact:true}).fill("90");
+    await page.getByLabel("Drank (mL, optional)",{exact:true}).fill("0");
+    await page.getByRole("button",{name:"Save event"}).click();
+    await page.getByText("Feeding: 0 mL drank; 90 mL offered",{exact:true}).waitFor({timeout:3500});
+    await page.getByRole("button",{name:"Sign out"}).click();
+    await page.waitForURL(branded+"/sign-in",{timeout:4000});
+    await page.goto(branded+"/log");
+    await page.waitForURL(branded+"/sign-in",{timeout:4000});
 
     await page.goto(canonical+"/sign-in");
     await page.getByRole("button",{name:"Sign in with a passkey"}).click();

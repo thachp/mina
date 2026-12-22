@@ -39,3 +39,8 @@ The apex also serves the management and onboarding pages. Newly generated invite
 
 ### Email invitations
 The optional email control is shown only to an explicitly configured profile owner on the branded manage page. Set `EMAIL_INVITE_OWNER_ID` and `EMAIL_INVITE_TO` as secrets and attach the Worker `EMAIL` send binding restricted to the configured recipient and `invites@wilhelmina.dev`. Configure that sender in Cloudflare Email Sending before enabling the binding. The control labels the recipient and sends only on an explicit click. A link creates an account, never grants profile access, is single-use, and expires after 30 minutes. The pilot allows at most three email attempts per hour. Failed sends revoke the unused link. The separate copy-link flow remains available. No real records are included in these emails.
+
+### Private browser care log
+Use `https://wilhelmina.dev/log` with a Mina passkey. The browser form logs feeding, diapers, sleep, and weight and shows a seven-day timeline. A profile owner can either create a new web-only profile or explicitly make an existing profile web-only. That setting is one-way in the app: it preserves entries and caregiver memberships but removes the profile from MCP listings and denies MCP reads and writes even with a previously issued token. It cannot retract copies already in another app. Existing profiles are not changed automatically.
+
+Current pilot gate: use fake data until passkey recovery, backup/restore and data export/deletion are verified. The new page and its APIs are same-origin, authenticated, non-cacheable, and do not use a hosted chat or analytics service. Saving a zero consumed amount is different from leaving the amount unknown.

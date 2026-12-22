@@ -1,0 +1,1 @@
+ALTER TABLE child ADD COLUMN web_only INTEGER NOT NULL DEFAULT 0 CHECK(web_only IN (0,1));

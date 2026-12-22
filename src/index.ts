@@ -9,6 +9,7 @@ import {createMcpHandler,McpServer} from "@modelcontextprotocol/server";
 import {D1Dialect} from "kysely-d1";
 import {ZodError} from "zod";
 import {tracker,eventInput,queryInput,Failure} from "./store.ts";
+import {careLog} from "./care-log.ts";
 
 interface Env extends EmailInviteEnv {
   DB: D1Database; BASE_URL: string; BETTER_AUTH_SECRET: string; SETUP_CODE?: string; ALLOW_DCR?: string; ALLOWED_MCP_CALLBACKS?: string; MCP_PUBLIC_ORIGIN?: string; MCP_API_ORIGIN?: string;
@@ -92,7 +93,7 @@ function toolResult(work: Promise<unknown>){
   return work.then(value=>({content:[{type:"text" as const,text:JSON.stringify(value)}]})).catch(e=>({isError:true,content:[{type:"text" as const,text:e instanceof Failure?e.message:e instanceof ZodError?"Invalid event or date range":"Request failed"}]}));
 }
 function handlerFor(db: D1Database,actor: string){
-  const t=tracker(db,actor);
+  const t=tracker(db,actor,"mcp");
   return createMcpHandler(()=>{
     const server=new McpServer({name:"Caregiver tracker",version:"0.1.0"});
     server.registerTool("list_children",{description:"List profiles available to the signed-in caregiver.",annotations:{readOnlyHint:true,openWorldHint:false}},()=>toolResult(t.list()));
@@ -214,7 +215,7 @@ export default {async fetch(request: Request,env: Env){
       // The new hostname is a distinct OAuth resource, not a token-forwarding alias.
       if(request.method==="GET"&&path==="/"){
         const primary=env.MCP_API_ORIGIN?new URL(env.MCP_API_ORIGIN).origin+"/mcp":resource;
-        return new Response('<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Wilhelmina</title><main><h1>Wilhelmina</h1><p>Private caregiver tracker. Test data only.</p><p><a href="'+web+'/sign-in">Sign in to Mina</a> to use your existing passkey.</p><p>MCP endpoint: <code>'+primary+'</code></p></main></html>',{headers:pageHeaders});
+        return new Response('<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Wilhelmina</title><main><h1>Wilhelmina</h1><p>Private caregiver tracker. Test data only.</p><p><a href="'+web+'/log">Open the private care log</a></p><p>MCP endpoint: <code>'+primary+'</code></p></main></html>',{headers:pageHeaders});
       }
       if(url.origin!==web){
         if(request.method==="GET"&&(path==="/sign-in"||path==="/manage")){
@@ -230,6 +231,12 @@ export default {async fetch(request: Request,env: Env){
     const actionOrigin=url.origin;
     const auth=actionOrigin===origin?issuer:betterAuth({...commonAuthOptions(env,actionOrigin),plugins:[browserPasskey(env,actionOrigin)]});
     const page=(title:string,body:string)=>form(title,body,web,actionOrigin===origin?"":origin);
+    if(path==="/log"||path.startsWith("/log/")){
+      if(actionOrigin!==web)return json({error:"Use the branded care log"},404);
+      return await careLog(request,env.DB,
+        async()=>{const session=await auth.api.getSession({headers:request.headers});return session?.user.id??null;},
+        ()=>auth.handler(new Request(actionOrigin+"/api/auth/sign-out",request)));
+    }
     if(path==="/api/auth/sign-up/email") return json({error:"Use account setup"},404);
     if(path==="/api/auth/passkey/generate-register-options") return json({error:"Use a private account invitation"},404);
     if(path==="/passkey/enroll/options"&&request.method==="POST"){
@@ -275,7 +282,7 @@ export default {async fetch(request: Request,env: Env){
         if(!session)return new Response(null,{status:302,headers:{"Cache-Control":"no-store",Location:"/sign-in"}});
         const recipient=actionOrigin===web?emailRecipient(env,session.user.id):null;
         const emailForm=recipient?'<section><h2>Email an account invitation</h2><p>To: '+recipient+'. This only sends a one-time test account link, not profile access.</p><form id="email-invite"><button>Send email invite</button></form></section>':"";
-        return page("Manage caregiver access",emailForm+htmlManage);
+        return page("Manage caregiver access",'<p><a href="'+web+'/log">Open the private care log</a></p>'+emailForm+htmlManage);
       }
     }
     if(request.method==="POST"&&request.headers.get("Origin")!==actionOrigin) return json({error:"Origin denied"},403);

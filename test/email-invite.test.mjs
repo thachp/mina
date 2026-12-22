@@ -9,14 +9,14 @@ test("email invites are owner-only, private, bounded, and revoked on send failur
   const mf=new Miniflare(convertV4MiniflareOptions({modules:true,script:"export default {}",d1Databases:["DB"]}));
   try{
     const DB=await mf.getD1Database("DB");
-    for(const file of ["0001_auth.sql","0002_events.sql","0003_account_enrollment.sql","0004_email_enrollment.sql"]){
+    for(const file of ["0001_auth.sql","0002_events.sql","0003_account_enrollment.sql","0004_email_enrollment.sql","0005_web_only_profiles.sql"]){
       const sql=await readFile(new URL("../migrations/"+file,import.meta.url),"utf8");
       for(const stmt of sql.trim().split(/;\s*(?=create |alter |$)/i).filter(x=>x.trim())) await DB.prepare(stmt).run();
     }
     const owner=crypto.randomUUID(),subject=crypto.randomUUID(),now=new Date().toISOString();
     for(const id of [owner,subject]) await DB.prepare('INSERT INTO "user" (id,name,email,emailVerified,createdAt,updatedAt) VALUES (?,?,?,0,?,?)').bind(id,"Synthetic caregiver",id+"@example.test",now,now).run();
     const profile=crypto.randomUUID();
-    await DB.prepare("INSERT INTO child VALUES (?,?,?)").bind(profile,"Synthetic test profile","America/Los_Angeles").run();
+    await DB.prepare("INSERT INTO child (id,label,timezone) VALUES (?,?,?)").bind(profile,"Synthetic test profile","America/Los_Angeles").run();
     await DB.prepare("INSERT INTO membership VALUES (?,?,'owner')").bind(profile,owner).run();
     const messages=[];
     let fail=false;

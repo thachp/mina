@@ -4,7 +4,7 @@ import {readFile} from "node:fs/promises";
 import {build} from "esbuild";
 import {Miniflare,convertV4MiniflareOptions} from "miniflare";
 import {randomUUID,randomBytes,createHash} from "node:crypto";
-const base="http://localhost:8787";
+const base="https://localhost:8787";
 const branded="https://branded.example.test";
 const api="https://api.branded.example.test";
 const setup=randomBytes(24).toString("hex");
@@ -13,7 +13,7 @@ test("Cloudflare Worker: OAuth and MCP caregiver lifecycle",async()=>{
   const mf=new Miniflare(convertV4MiniflareOptions({modules:true,script:outputFiles[0].text,d1Databases:["DB"],compatibilityDate:"2026-12-17",compatibilityFlags:["nodejs_compat"],bindings:{BASE_URL:base,BETTER_AUTH_SECRET:randomBytes(32).toString("hex"),SETUP_CODE:setup,ALLOW_DCR:"true",MCP_PUBLIC_ORIGIN:branded,MCP_API_ORIGIN:api,ALLOWED_MCP_CALLBACKS:"https://client.example.test/callback"}}));
   try{
     const db=await mf.getD1Database("DB");
-    for(const file of ["0001_auth.sql","0002_events.sql","0003_account_enrollment.sql","0004_email_enrollment.sql"]){
+    for(const file of ["0001_auth.sql","0002_events.sql","0003_account_enrollment.sql","0004_email_enrollment.sql","0005_web_only_profiles.sql"]){
       const sql=await readFile(new URL("../migrations/"+file,import.meta.url),"utf8");
       for(const stmt of sql.trim().split(/;\s*(?=create |alter |$)/i).filter(x=>x.trim())) await db.prepare(stmt).run();
     }
@@ -117,8 +117,26 @@ test("Cloudflare Worker: OAuth and MCP caregiver lifecycle",async()=>{
     assert.equal(p.events.length,2);
     assert.ok(p.nextCursor);
     assert.equal(JSON.parse((await tool(ownerToken,"query_events",{...q,kind:undefined,cursor:p.nextCursor})).content[0].text).events.length,3);
+    const webPost=(path,data,cookie)=>mf.dispatchFetch(branded+path,{method:"POST",headers:{"content-type":"application/json",origin:branded,...(cookie?{cookie}:{})},body:JSON.stringify(data)});
+    await check(await webPost("/log/query",q),401);
+    await check(await webPost("/log/protect",{childId,confirmed:true},caregiver.cookie),403);
+    await check(await webPost("/log/record",ev,owner.cookie),403);
+    await check(await webPost("/log/protect",{childId,confirmed:true},owner.cookie),200);
+    const nowTheProfiles=JSON.parse((await tool(ownerToken,"list_children",{})).content[0].text);
+    assert.ok(!nowTheProfiles.some(c=>c.id===childId));
+    assert.equal((await tool(caregiverToken,"query_events",q)).isError,true);
+    assert.equal((await tool(ownerToken,"log_event",{...ev,idempotencyKey:randomUUID()})).isError,true);
+    const webEv={...ev,idempotencyKey:randomUUID(),event:{...ev.event,details:{offeredMl:55,consumedMl:0,certainty:"measured"}}};
+    const written=await check(await webPost("/log/record",webEv,caregiver.cookie),201);
+    assert.ok(written.eventId);
+    const webRead=await check(await webPost("/log/query",{...q,kind:undefined},owner.cookie),200);
+    assert.equal(webRead.events.length,6);
+    assert.ok(webRead.events.some(v=>v.id===written.eventId&&v.details.consumedMl===0));
+    await check(await webPost("/log/query",q,outsider.cookie),403);
     await check(await post("/manage/children/"+childId+"/revoke",{accountId:caregiver.id},owner.cookie),200);
     assert.equal((await tool(caregiverToken,"query_events",q)).isError,true);
     assert.equal((await tool(caregiverToken,"log_event",ev)).isError,true);
+    await check(await webPost("/log/query",q,caregiver.cookie),403);
+    await check(await webPost("/log/record",webEv,caregiver.cookie),403);
   } finally{await mf.dispose();}
 });

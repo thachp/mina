@@ -1,0 +1,178 @@
+import {tracker,Failure} from "./store.ts";
+
+const privateHeaders={"Cache-Control":"private, no-store","X-Content-Type-Options":"nosniff","Referrer-Policy":"no-referrer"};
+const json=(body:unknown,status=200)=>Response.json(body,{status,headers:privateHeaders});
+const csp="default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'";
+const html='<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">'+
+'<title>Wilhelmina · Private care log</title><link rel="stylesheet" href="/log/style.css"><script src="/log/app.js" defer></script>'+
+'<body><header><a href="/">Wilhelmina</a><nav><a href="/manage">Manage caregivers</a><button type="button" id="signout">Sign out</button></nav></header>'+
+'<main><h1>Private care log</h1><p>For you and the caregivers you choose. Web-only profiles can’t be opened by ChatGPT, MCPJam, or other MCP clients. Use fake entries until recovery and backups have been checked.</p>'+
+'<section aria-labelledby="select-heading"><h2 id="select-heading">Choose a profile</h2><select id="profile" aria-label="Care profile"></select>'+
+'<p id="mode"></p><form id="protect" hidden><label><input id="protect-ok" type="checkbox" required> I understand this turns off MCP access to this profile. Existing copies in other apps won’t be removed.</label><button>Make this profile web-only</button></form>'+
+'<details><summary>Create a separate web-only profile</summary><form id="new-profile"><label>Profile label <input name="label" required maxlength="60"></label><label>Time zone <input name="timezone" required maxlength="80" value="America/Los_Angeles"></label><button>Create private profile</button></form></details>'+
+'<p id="status" role="status"></p></section>'+
+'<section id="entry" hidden aria-labelledby="entry-heading"><h2 id="entry-heading">Log an event</h2><form id="record">'+
+'<label>Event <select id="kind" name="kind"><option value="feeding">Feeding</option><option value="diaper">Diaper</option><option value="sleep">Sleep</option><option value="weight">Weight</option></select></label>'+
+'<label>When (optional, uses this device’s time zone) <input name="occurredAt" type="datetime-local"></label><p class="help">Leave blank for now.</p>'+
+'<fieldset id="feeding"><legend>Feeding amounts</legend><label>Offered (mL, optional) <input name="offeredMl" type="number" inputmode="decimal" min="0.1" step="any" max="10000"></label>'+
+'<label>Drank (mL, optional) <input name="consumedMl" type="number" inputmode="decimal" min="0" step="any" max="10000"></label>'+
+'<label>Amount drunk <select name="certainty"><option value="measured">Measured</option><option value="estimated">Estimated</option><option value="unknown">Unknown</option></select></label><p class="help">Leave drank blank if you don’t know. Use 0 only when you know nothing was drunk.</p></fieldset>'+
+'<fieldset id="diaper" hidden disabled><legend>Diaper</legend><label>Type <select name="type"><option value="wet">Wet</option><option value="soiled">Soiled</option><option value="both">Both</option></select></label></fieldset>'+
+'<fieldset id="sleep" hidden disabled><legend>Sleep</legend><label>Ended at (optional, device’s time zone) <input name="endedAt" type="datetime-local"></label></fieldset>'+
+'<fieldset id="weight" hidden disabled><legend>Weight</legend><label>Value <input name="value" type="number" inputmode="decimal" min="0.01" step="any" max="500" required></label><label>Unit <select name="unit"><option>lb</option><option>oz</option><option>kg</option></select></label></fieldset>'+
+'<button>Save event</button></form><p id="entry-status" role="status"></p></section>'+
+'<section id="timeline" hidden aria-labelledby="timeline-heading"><h2 id="timeline-heading">Recent entries</h2><p id="timezone"></p><ol id="events"></ol><button type="button" id="more" hidden>Show older entries</button></section>'+
+'</main></body>';
+
+const style=`
+*{box-sizing:border-box} [hidden]{display:none!important} body{margin:0;background:#fbf8f2;color:#26342d;font:16px/1.5 system-ui,sans-serif}
+header,main{max-width:43rem;margin:auto;padding:1rem} header{display:flex;justify-content:space-between;gap:.75rem;align-items:center;flex-wrap:wrap} nav{display:flex;gap:.75rem;align-items:center;flex-wrap:wrap}
+a{color:#236044} h1,h2{font-family:Georgia,serif;line-height:1.15;margin:.3em 0} h1{font-size:clamp(2.2rem,7vw,3.5rem)}
+section{margin:1rem 0;padding:1rem;background:#fffefa;border:1px solid #d8dfd3;border-radius:12px}
+form{display:grid;gap:.65rem} label{display:grid;gap:.25rem;font-weight:600} label:has(input[type=checkbox]){display:flex;align-items:flex-start;gap:.6rem}
+fieldset{display:grid;gap:.65rem;border:1px solid #d8dfd3;border-radius:8px;margin:0;padding:.75rem;min-width:0}
+input,select,button{font:inherit;border-radius:6px;border:1px solid #788a7d;padding:.55rem .7rem;background:#fff;color:#26342d;max-width:100%}
+button{background:#256247;color:white;border:0;min-height:44px;cursor:pointer;justify-self:start}button:disabled{opacity:.6}
+input[type=checkbox]{margin-top:.32rem;width:1.15rem;height:1.15rem;flex-shrink:0}
+summary{cursor:pointer;color:#236044;font-weight:650} details{margin-top:1rem} details form{margin-top:.65rem}
+ol{padding:0;list-style:none} li{padding:.6rem 0;border-top:1px solid #d8dfd3}
+.help,#timezone,li time{font-size:.92rem;color:#43584a;margin:0}
+li time{display:block} a:focus-visible,button:focus-visible,input:focus-visible,select:focus-visible,summary:focus-visible{outline:3px solid #b36b16;outline-offset:2px}
+`;
+
+const js=`
+const $=id=>document.getElementById(id);
+const profile=$("profile"), status=$("status"), events=$("events");
+const kinds=["feeding","diaper","sleep","weight"];
+let all=[],cursor=null,range=null,timelineVersion=0, pending=null;
+const deviceZone=Intl.DateTimeFormat().resolvedOptions().timeZone;
+$("new-profile").elements.timezone.value=deviceZone||"America/Los_Angeles";
+const message=(el,value)=>{el.textContent=value;};
+const run=async(path,data)=>{
+  const r=await fetch("/log/"+path,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(data)});
+  if(r.status===401)throw Error("Your session expired. Sign in again before continuing.");
+  const result=await r.json();
+  if(!r.ok)throw Error(result.fields?.[0]?.message||result.error||"Request failed");
+  return result;
+};
+const active=()=>all.find(p=>p.id===profile.value);
+const updateKinds=()=>{for(const k of kinds){const el=$(k);el.hidden=$("kind").value!==k;el.disabled=el.hidden;}};
+$("kind").addEventListener("change",updateKinds);
+updateKinds();
+function describe(e){
+  const d=e.details;
+  if(e.kind==="feeding")return "Feeding: "+(d.consumedMl==null?"consumed amount not recorded":d.consumedMl+" mL drank"+(d.certainty==="estimated"?" (estimated)":""))+(d.offeredMl==null?"":"; "+d.offeredMl+" mL offered");
+  if(e.kind==="diaper")return "Diaper: "+d.type;
+  if(e.kind==="sleep")return "Sleep: "+(d.endedAt?"end recorded":"end not recorded");
+  if(e.kind==="weight")return "Weight: "+d.value+" "+d.unit;
+  return "Observation";
+}
+async function timeline(reset=true){
+  const p=active();
+  if(!p?.webOnly)return;
+  if(reset){events.replaceChildren();cursor=null;range={from:new Date(Date.now()-7*86400000).toISOString(),to:new Date(Date.now()+60_000).toISOString()};}
+  const version=++timelineVersion;
+  const result=await run("query",{childId:p.id,from:range.from,to:range.to,limit:20,...(cursor?{cursor}:{})});
+  if(version!==timelineVersion||profile.value!==p.id)return;
+  const format=new Intl.DateTimeFormat(undefined,{timeZone:result.timezone,dateStyle:"medium",timeStyle:"short"});
+  message($("timezone"),"Last 7 days • displayed in "+result.timezone);
+  for(const e of result.events){
+    const li=document.createElement("li"),when=document.createElement("time"),what=document.createElement("strong");
+    when.dateTime=e.occurredAt;when.textContent=format.format(new Date(e.occurredAt));
+    what.textContent=describe(e);
+    li.append(when,what);
+    if(e.kind==="sleep"&&e.details.endedAt){
+      const end=document.createElement("span");end.textContent=" · Ended "+format.format(new Date(e.details.endedAt));li.append(end);
+    }
+    events.append(li);
+  }
+  if(reset&&!result.events.length){const li=document.createElement("li");li.textContent="Nothing logged in this period.";events.append(li);}
+  cursor=result.nextCursor;$("more").hidden=!cursor;
+}
+async function show(){
+  ++timelineVersion;
+  const p=active(), allowed=!!p?.webOnly;
+  $("protect").hidden=!!(!p||allowed||p.role!=="owner");$("protect-ok").checked=false;
+  $("entry").hidden=!allowed;$("timeline").hidden=!allowed;$("more").hidden=true;
+  message($("mode"),!p?"Create a private profile, or ask its owner to share one.":allowed?"Web-only. Only signed-in caregivers on this website can use this log.":p.role==="owner"?"MCP access is currently enabled. Make this profile web-only before logging here.":"Ask the profile owner to make this profile web-only.");
+  message($("entry-status"),"");
+  if(allowed)await timeline();
+}
+async function load(preferred){
+  const data=await run("profiles",{});all=data.profiles;
+  profile.replaceChildren();
+  for(const p of all){const option=document.createElement("option");option.value=p.id;option.textContent=p.label;profile.append(option);}
+  profile.disabled=all.length===0;
+  if(all.some(p=>p.id===preferred))profile.value=preferred;
+  await show();
+}
+const bind=(target,fn,onError=status)=>{target.addEventListener("submit",async e=>{
+  e.preventDefault();const button=target.querySelector("button");if(button?.disabled)return;
+  if(button)button.disabled=true;message(onError,"");
+  try{await fn(new FormData(target));}catch(err){message(onError,err.message);}finally{if(button)button.disabled=false;}
+});};
+bind($("new-profile"),async d=>{const p=await run("create",Object.fromEntries(d));$("new-profile").elements.label.value="";await load(p.childId);message(status,"Private profile created.");});
+bind($("protect"),async()=>{const p=active();if(!p)return;await run("protect",{childId:p.id,confirmed:$("protect-ok").checked});await load(p.id);message(status,"Profile is now web-only.");});
+bind($("record"),async d=>{
+  const p=active();if(!p?.webOnly)throw Error("Select a web-only profile.");
+  const raw=Object.fromEntries(d), kind=d.get("kind");
+  const fingerprint=JSON.stringify([p.id,raw]);
+  if(!pending||pending.fingerprint!==fingerprint){
+    let details={};
+    const num=n=>d.get(n)===""||d.get(n)===null?undefined:Number(d.get(n));
+    if(kind==="feeding")details={offeredMl:num("offeredMl"),consumedMl:num("consumedMl"),certainty:num("consumedMl")===undefined?"unknown":d.get("certainty")};
+    if(kind==="diaper")details={type:d.get("type")};
+    if(kind==="sleep")details={endedAt:d.get("endedAt")?new Date(d.get("endedAt")).toISOString():undefined};
+    if(kind==="weight")details={value:num("value"),unit:d.get("unit")};
+    pending={fingerprint,input:{childId:p.id,idempotencyKey:crypto.randomUUID(),event:{kind,occurredAt:d.get("occurredAt")?new Date(d.get("occurredAt")).toISOString():new Date().toISOString(),details}}};
+  }
+  await run("record",pending.input);pending=null;
+  const keep=kind;$("record").reset();$("kind").value=keep;updateKinds();message($("entry-status"),"Saved.");
+  try{await timeline();}catch(err){message($("entry-status"),"Saved. Couldn’t refresh the list: "+err.message);}
+},$("entry-status"));
+profile.addEventListener("change",()=>{message(status,"");show().catch(e=>message(status,e.message));});
+$("more").addEventListener("click",()=>timeline(false).catch(e=>message(status,e.message)));
+$("signout").addEventListener("click",async()=>{try{await run("sign-out",{});location.assign("/sign-in");}catch(e){message(status,e.message);}});
+load().catch(e=>message(status,e.message));
+`;
+
+export async function careLog(request:Request,db:D1Database,getActor:()=>Promise<string|null>,signOut:()=>Promise<Response>){
+  const url=new URL(request.url),path=url.pathname;
+  if(request.method==="GET"&&path==="/log/style.css")return new Response(style,{headers:{...privateHeaders,"Content-Type":"text/css;charset=utf-8"}});
+  if(request.method==="GET"&&path==="/log/app.js")return new Response(js,{headers:{...privateHeaders,"Content-Type":"text/javascript;charset=utf-8"}});
+  if(request.method==="GET"&&path==="/log"){
+    if(!await getActor())return new Response(null,{status:302,headers:{...privateHeaders,Location:"/sign-in"}});
+    return new Response(html,{headers:{...privateHeaders,"Content-Type":"text/html;charset=utf-8","Content-Security-Policy":csp}});
+  }
+  if(request.method!=="POST"||!["/log/profiles","/log/query","/log/record","/log/protect","/log/create","/log/sign-out"].includes(path))return json({error:"Not found"},404);
+  if(request.headers.get("Origin")!==url.origin)return json({error:"Origin denied"},403);
+  const actor=await getActor();
+  if(!actor)return json({error:"Sign in first"},401);
+  if(path==="/log/sign-out")return await signOut();
+  const reader=request.body?.getReader();
+  if(!reader)return json({error:"Invalid request"},400);
+  const decoder=new TextDecoder();let raw="",received=0;
+  try{
+    for(;;){
+      const next=await reader.read();
+      if(next.done)break;
+      received+=next.value.byteLength;
+      if(received>12_000){await reader.cancel();return json({error:"Request too large"},413);}
+      raw+=decoder.decode(next.value,{stream:true});
+    }
+    raw+=decoder.decode();
+  } finally {reader.releaseLock();}
+  let input;try {input=JSON.parse(raw);} catch {return json({error:"Invalid request"},400);}
+  const t=tracker(db,actor,"web");
+  if(path==="/log/profiles")return json({profiles:await t.list()});
+  if(path==="/log/protect"){
+    if(input?.confirmed!==true)throw new Failure(400,"Confirm that you want this profile to be web-only.");
+    return json(await t.makeWebOnly(input.childId));
+  }
+  if(path==="/log/create")return json(await t.create(input),201);
+  if(path==="/log/record"){
+    if(!["feeding","diaper","sleep","weight"].includes(input?.event?.kind))throw new Failure(400,"Choose a supported event.");
+    return json(await t.log(input),201);
+  }
+  return json(await t.query(input));
+}

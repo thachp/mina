@@ -5,7 +5,7 @@ const volume = z.number().positive().max(10000);
 const drink = z.object({
   milk: z.string().trim().min(1).max(60).optional(),
   bottle: z.string().trim().min(1).max(60).optional(),
-  offeredMl: volume.optional(), consumedMl: volume.optional(),
+  offeredMl: volume.optional(), consumedMl: z.number().nonnegative().max(10000).optional(),
   certainty: z.enum(["measured","estimated","unknown"]),
   kcalPerFluidOz: z.number().positive().max(100).optional(),
 }).strict().refine(d => (d.consumedMl === undefined) === (d.certainty === "unknown"), "Set consumed amount only if measured or estimated")
@@ -34,17 +34,28 @@ const deny = () => new Failure(403,"Access denied");
 interface EventRow {
   id: string; kind: string; occurred_at: string; recorded_at: string; actor_id: string; details: string;
 }
-export function tracker(db: D1Database, actor: string){
+export function tracker(db: D1Database, actor: string, channel:"manage"|"mcp"|"web"="manage"){
   const stmt = (sql: string,...args: (string | number)[])=>db.prepare(sql).bind(...args);
+  const mode=channel==="mcp"?" AND c.web_only=0":channel==="web"?" AND c.web_only=1":"";
+  const access=(childCondition:string)=>"EXISTS(SELECT 1 FROM membership m JOIN child c ON c.id=m.child_id WHERE "+childCondition+" AND m.actor_id=?"+mode+")";
   return {
     async list(){
-      return (await stmt("SELECT c.id,c.label,c.timezone,m.role FROM child c JOIN membership m ON m.child_id=c.id WHERE m.actor_id=? ORDER BY c.id",actor).all()).results;
+      const state=channel==="mcp"?"":",c.web_only AS webOnly";
+      const where=channel==="mcp"?" AND c.web_only=0":"";
+      return (await stmt("SELECT c.id,c.label,c.timezone,m.role"+state+" FROM child c JOIN membership m ON m.child_id=c.id WHERE m.actor_id=?"+where+" ORDER BY c.id",actor).all()).results;
     },
     async create(input: unknown){
       const {label,timezone}=z.object({label:z.string().trim().min(1).max(60),timezone:z.string().max(80).refine(x=>{try{new Intl.DateTimeFormat("en",{timeZone:x});return true;}catch{return false;}})}).strict().parse(input);
       const childId=id();
-      await db.batch([stmt("INSERT INTO child VALUES (?,?,?)",childId,label,timezone),stmt("INSERT INTO membership VALUES (?,?,'owner')",childId,actor)]);
+      await db.batch([stmt("INSERT INTO child (id,label,timezone,web_only) VALUES (?,?,?,?)",childId,label,timezone,channel==="web"?1:0),stmt("INSERT INTO membership VALUES (?,?,'owner')",childId,actor)]);
       return {childId,label,timezone};
+    },
+    async makeWebOnly(child:unknown){
+      if(channel!=="web")throw deny();
+      const childId=uuid.parse(child);
+      const result=await stmt("UPDATE child SET web_only=1 WHERE id=? AND EXISTS(SELECT 1 FROM membership WHERE child_id=? AND actor_id=? AND role='owner')",childId,childId,actor).run();
+      if(!result.meta.changes)throw deny();
+      return {webOnly:true};
     },
     async invite(childId: string,input: unknown){
       const {accountId}=z.object({accountId:z.string().min(1).max(128)}).strict().parse(input);
@@ -75,8 +86,8 @@ export function tracker(db: D1Database, actor: string){
       const {childId,idempotencyKey:key,event:{kind,occurredAt,details}}=eventInput.parse(input);
       const payload=JSON.stringify(details), rowId=id();
       const [,found]=await db.batch([
-        stmt("INSERT INTO event SELECT ?,?,?,?,?,?,?,? WHERE EXISTS(SELECT 1 FROM membership WHERE child_id=? AND actor_id=?) ON CONFLICT(child_id,actor_id,key) DO NOTHING",rowId,childId,actor,kind,occurredAt,new Date().toISOString(),key,payload,childId,actor),
-        stmt("SELECT id,kind,occurred_at,details FROM event WHERE child_id=? AND actor_id=? AND key=? AND EXISTS(SELECT 1 FROM membership WHERE child_id=? AND actor_id=?)",childId,actor,key,childId,actor)
+        stmt("INSERT INTO event SELECT ?,?,?,?,?,?,?,? WHERE "+access("m.child_id=?")+" ON CONFLICT(child_id,actor_id,key) DO NOTHING",rowId,childId,actor,kind,occurredAt,new Date().toISOString(),key,payload,childId,actor),
+        stmt("SELECT id,kind,occurred_at,details FROM event WHERE child_id=? AND actor_id=? AND key=? AND "+access("m.child_id=?"),childId,actor,key,childId,actor)
       ]);
       const row=found.results[0] as EventRow | undefined;
       if(!row) throw deny();
@@ -88,15 +99,16 @@ export function tracker(db: D1Database, actor: string){
       const args: (string | number)[]=[q.childId,q.from,q.to,actor];
       let filter="";
       if(q.kind){filter+=" AND kind=?";args.push(q.kind);}
-      if(q.cursor){filter+=" AND (occurred_at,id)>(?,?)";args.push(q.cursor.at,q.cursor.id);}
-      const [access,data]=await db.batch([
-        stmt("SELECT c.timezone FROM membership m JOIN child c ON c.id=m.child_id WHERE m.child_id=? AND m.actor_id=?",q.childId,actor),
-        stmt("SELECT id,kind,occurred_at,recorded_at,actor_id,details FROM event WHERE child_id=? AND occurred_at>=? AND occurred_at<? AND EXISTS(SELECT 1 FROM membership WHERE child_id=event.child_id AND actor_id=?)"+filter+" ORDER BY occurred_at,id LIMIT ?",...args,q.limit+1)
+      const descending=channel==="web";
+      if(q.cursor){filter+=descending?" AND (occurred_at,id)<(?,?)":" AND (occurred_at,id)>(?,?)";args.push(q.cursor.at,q.cursor.id);}
+      const [permission,data]=await db.batch([
+        stmt("SELECT c.timezone FROM membership m JOIN child c ON c.id=m.child_id WHERE m.child_id=? AND m.actor_id=?"+mode,q.childId,actor),
+        stmt("SELECT id,kind,occurred_at,recorded_at,actor_id,details FROM event WHERE child_id=? AND occurred_at>=? AND occurred_at<? AND "+access("m.child_id=event.child_id")+filter+(descending?" ORDER BY occurred_at DESC,id DESC LIMIT ?":" ORDER BY occurred_at,id LIMIT ?"),...args,q.limit+1)
       ]);
-      if(!access.results.length) throw deny();
+      if(!permission.results.length) throw deny();
       const page=(data.results as unknown as EventRow[]).slice(0,q.limit);
       const last=page.at(-1);
-      return {timezone:(access.results[0] as {timezone: string}).timezone,events:page.map(e=>({id:e.id,kind:e.kind,occurredAt:e.occurred_at,recordedAt:e.recorded_at,recordedBy:e.actor_id,details:JSON.parse(e.details)})),nextCursor:last&&data.results.length>q.limit?{at:last.occurred_at,id:last.id}:null};
+      return {timezone:(permission.results[0] as {timezone: string}).timezone,events:page.map(e=>({id:e.id,kind:e.kind,occurredAt:e.occurred_at,recordedAt:e.recorded_at,recordedBy:e.actor_id,details:JSON.parse(e.details)})),nextCursor:last&&data.results.length>q.limit?{at:last.occurred_at,id:last.id}:null};
     }
   };
 }
