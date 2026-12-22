@@ -92,8 +92,8 @@ function errorReply(e: unknown){
 function toolResult(work: Promise<unknown>){
   return work.then(value=>({content:[{type:"text" as const,text:JSON.stringify(value)}]})).catch(e=>({isError:true,content:[{type:"text" as const,text:e instanceof Failure?e.message:e instanceof ZodError?"Invalid event or date range":"Request failed"}]}));
 }
-function handlerFor(db: D1Database,actor: string){
-  const t=tracker(db,actor,"mcp");
+function handlerFor(db: D1Database,actor: string,connection: string){
+  const t=tracker(db,actor,"mcp",connection);
   return createMcpHandler(()=>{
     const server=new McpServer({name:"Caregiver tracker",version:"0.1.0"});
     server.registerTool("list_children",{description:"List profiles available to the signed-in caregiver.",annotations:{readOnlyHint:true,openWorldHint:false}},()=>toolResult(t.list()));
@@ -208,7 +208,7 @@ export default {async fetch(request: Request,env: Env){
       if(request.headers.has("Origin")&&request.headers.get("Origin")!==url.origin) return json({error:"Origin denied"},403);
       if(request.method!=="POST") return new Response(null,{status:405,headers:{Allow:"POST"}});
       return await requireMcpAuth(issuer,(req,claims)=>typeof claims.sub==="string"
-        ?handlerFor(env.DB,claims.sub).fetch(req):json({error:"Unknown account"},401),{resource,requiredScopes:[scope]})(request);
+        ?handlerFor(env.DB,claims.sub,env.MCP_API_ORIGIN && url.origin===new URL(env.MCP_API_ORIGIN).origin && typeof claims.azp==="string"?claims.azp:"").fetch(req):json({error:"Unknown account"},401),{resource,requiredScopes:[scope]})(request);
     }
     if(url.origin!==origin){
       // The existing login origin remains the WebAuthn relying party and OAuth issuer.

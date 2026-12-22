@@ -6,10 +6,11 @@ const csp="default-src 'none'; script-src 'self'; style-src 'self'; connect-src 
 const html='<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">'+
 '<title>Wilhelmina · Private care log</title><link rel="stylesheet" href="/log/style.css"><script src="/log/app.js" defer></script>'+
 '<body><header><a href="/">Wilhelmina</a><nav><a href="/manage">Manage caregivers</a><button type="button" id="signout">Sign out</button></nav></header>'+
-'<main><h1>Private care log</h1><p>For you and the caregivers you choose. Web-only profiles can’t be opened by ChatGPT, MCPJam, or other MCP clients. Use fake entries until recovery and backups have been checked.</p>'+
+'<main><h1>Private care log</h1><p>For you and the caregivers you choose. MCP clients can’t open private profiles unless the owner gives a specific connection read access. Use fake entries until recovery and backups have been checked.</p>'+
 '<section aria-labelledby="select-heading"><h2 id="select-heading">Choose a profile</h2><select id="profile" aria-label="Care profile"></select>'+
 '<p id="mode"></p><form id="protect" hidden><label><input id="protect-ok" type="checkbox" required> I understand this turns off MCP access to this profile. Existing copies in other apps won’t be removed.</label><button>Make this profile web-only</button></form>'+
 '<details><summary>Create a separate web-only profile</summary><form id="new-profile"><label>Profile label <input name="label" required maxlength="60"></label><label>Time zone <input name="timezone" required maxlength="80" value="America/Los_Angeles"></label><button>Create private profile</button></form></details>'+
+'<details id="mcp" hidden><summary>MCP read access</summary><p>Allow one of your connected apps to read feeding, diaper, sleep and weight records. It can keep copies of what it reads even if you turn access off. This does not grant access to other caregivers or let the app log changes.</p><form id="mcp-access"><label>Connected app <select id="mcp-connection" required></select></label><p id="mcp-state"></p><label id="mcp-confirm" hidden><input id="mcp-confirm-ok" type="checkbox"> I want this app to read this profile’s records.</label><button id="mcp-save">Allow read access</button></form></details>'+
 '<p id="status" role="status"></p></section>'+
 '<section id="entry" hidden aria-labelledby="entry-heading"><h2 id="entry-heading">Log an event</h2><form id="record">'+
 '<label>Event <select id="kind" name="kind"><option value="feeding">Feeding</option><option value="diaper">Diaper</option><option value="sleep">Sleep</option><option value="weight">Weight</option></select></label>'+
@@ -89,6 +90,15 @@ async function timeline(reset=true){
   if(reset&&!result.events.length){const li=document.createElement("li");li.textContent="Nothing logged in this period.";events.append(li);}
   cursor=result.nextCursor;$("more").hidden=!cursor;
 }
+let mcpOptions=[];
+function syncMcp(){
+  const c=mcpOptions.find(x=>x.id===$("mcp-connection").value);
+  const enable=!!c&&!c.enabled;
+  $("mcp-confirm").hidden=!enable;$("mcp-confirm-ok").checked=false;$("mcp-confirm-ok").required=enable;
+  $("mcp-save").hidden=!c;$("mcp-save").textContent=enable?"Allow read access":"Turn off read access";
+  message($("mcp-state"),c?(c.enabled?"Read access on for this connection.":"Read access off for this connection."):"No connected apps. Connect through the MCP endpoint first, then return here.");
+}
+$("mcp-connection").addEventListener("change",syncMcp);
 async function show(){
   ++timelineVersion;
   const p=active(), allowed=!!p?.webOnly;
@@ -96,6 +106,18 @@ async function show(){
   $("entry").hidden=!allowed;$("timeline").hidden=!allowed;$("more").hidden=true;
   message($("mode"),!p?"Create a private profile, or ask its owner to share one.":allowed?"Web-only. Only signed-in caregivers on this website can use this log.":p.role==="owner"?"MCP access is currently enabled. Make this profile web-only before logging here.":"Ask the profile owner to make this profile web-only.");
   message($("entry-status"),"");
+  $("mcp").hidden=true;
+  if(p?.webOnly&&p.role==="owner"){
+    const {connections}=await run("connections",{childId:p.id});
+    if(active()?.id!==p.id)return;
+    mcpOptions=connections;
+    $("mcp-connection").replaceChildren(...connections.map(c=>{
+      const option=document.createElement("option");
+      option.value=c.id;option.textContent=(c.name||"Connected app")+" ("+c.hosts+" · "+c.id.slice(-8)+")"+(c.enabled?" — on":"");return option;
+    }));
+    syncMcp();$("mcp").hidden=false;
+    message($("mode"),connections.some(c=>c.enabled)?"Browser logging is on. You’ve allowed at least one connected app to read records.":"Private browser logging. No connected app can read this profile.");
+  }
   if(allowed)await timeline();
 }
 async function load(preferred){
@@ -113,6 +135,14 @@ const bind=(target,fn,onError=status)=>{target.addEventListener("submit",async e
 });};
 bind($("new-profile"),async d=>{const p=await run("create",Object.fromEntries(d));$("new-profile").elements.label.value="";await load(p.childId);message(status,"Private profile created.");});
 bind($("protect"),async()=>{const p=active();if(!p)return;await run("protect",{childId:p.id,confirmed:$("protect-ok").checked});await load(p.id);message(status,"Profile is now web-only.");});
+bind($("mcp-access"),async()=>{
+  const p=active(), connection=mcpOptions.find(x=>x.id===$("mcp-connection").value);
+  if(!p||!connection)return;
+  const enabled=!connection.enabled;
+  if(enabled&&!$("mcp-confirm-ok").checked)throw Error("Confirm read access for this connection.");
+  await run("mcp-access",{childId:p.id,clientId:connection.id,enabled,...(enabled?{confirmed:true}:{})});
+  await show();message(status,enabled?"Read access allowed for the selected connection.":"Read access turned off.");
+});
 bind($("record"),async d=>{
   const p=active();if(!p?.webOnly)throw Error("Select a web-only profile.");
   const raw=Object.fromEntries(d), kind=d.get("kind");
@@ -144,7 +174,7 @@ export async function careLog(request:Request,db:D1Database,getActor:()=>Promise
     if(!await getActor())return new Response(null,{status:302,headers:{...privateHeaders,Location:"/sign-in"}});
     return new Response(html,{headers:{...privateHeaders,"Content-Type":"text/html;charset=utf-8","Content-Security-Policy":csp}});
   }
-  if(request.method!=="POST"||!["/log/profiles","/log/query","/log/record","/log/protect","/log/create","/log/sign-out"].includes(path))return json({error:"Not found"},404);
+  if(request.method!=="POST"||!["/log/profiles","/log/query","/log/record","/log/protect","/log/connections","/log/mcp-access","/log/create","/log/sign-out"].includes(path))return json({error:"Not found"},404);
   if(request.headers.get("Origin")!==url.origin)return json({error:"Origin denied"},403);
   const actor=await getActor();
   if(!actor)return json({error:"Sign in first"},401);
@@ -169,6 +199,8 @@ export async function careLog(request:Request,db:D1Database,getActor:()=>Promise
     if(input?.confirmed!==true)throw new Failure(400,"Confirm that you want this profile to be web-only.");
     return json(await t.makeWebOnly(input.childId));
   }
+  if(path==="/log/connections")return json(await t.connections(input?.childId));
+  if(path==="/log/mcp-access")return json(await t.setConnection(input));
   if(path==="/log/create")return json(await t.create(input),201);
   if(path==="/log/record"){
     if(!["feeding","diaper","sleep","weight"].includes(input?.event?.kind))throw new Failure(400,"Choose a supported event.");

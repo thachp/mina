@@ -34,15 +34,22 @@ const deny = () => new Failure(403,"Access denied");
 interface EventRow {
   id: string; kind: string; occurred_at: string; recorded_at: string; actor_id: string; details: string;
 }
-export function tracker(db: D1Database, actor: string, channel:"manage"|"mcp"|"web"="manage"){
+export function tracker(db: D1Database, actor: string, channel:"manage"|"mcp"|"web"="manage",connection=""){
   const stmt = (sql: string,...args: (string | number)[])=>db.prepare(sql).bind(...args);
   const mode=channel==="mcp"?" AND c.web_only=0":channel==="web"?" AND c.web_only=1":"";
-  const access=(childCondition:string)=>"EXISTS(SELECT 1 FROM membership m JOIN child c ON c.id=m.child_id WHERE "+childCondition+" AND m.actor_id=?"+mode+")";
+  const connected = `EXISTS(SELECT 1 FROM "oauthConsent" o JOIN "oauthClient" oc ON oc."clientId"=o."clientId"
+      WHERE o."userId"=m.actor_id AND o."clientId"=? AND COALESCE(oc.disabled,0)=0
+      AND EXISTS(SELECT 1 FROM json_each(o.scopes) WHERE value='mcp:access'))`;
+  const readGrant = `m.role='owner' AND ${connected} AND EXISTS(SELECT 1 FROM profile_mcp_read_access g
+      WHERE g.child_id=c.id AND g.actor_id=m.actor_id AND g.client_id=?)`;
+  const readMode=channel==="mcp"&&connection?` AND (c.web_only=0 OR (${readGrant}))`:mode;
+  const readArgs=channel==="mcp"&&connection?[connection,connection]:[];
+  const access=(childCondition:string,reading=false)=>"EXISTS(SELECT 1 FROM membership m JOIN child c ON c.id=m.child_id WHERE "+childCondition+" AND m.actor_id=?"+(reading?readMode:mode)+")";
   return {
     async list(){
       const state=channel==="mcp"?"":",c.web_only AS webOnly";
-      const where=channel==="mcp"?" AND c.web_only=0":"";
-      return (await stmt("SELECT c.id,c.label,c.timezone,m.role"+state+" FROM child c JOIN membership m ON m.child_id=c.id WHERE m.actor_id=?"+where+" ORDER BY c.id",actor).all()).results;
+      const where=channel==="mcp"?readMode:"";
+      return (await stmt("SELECT c.id,c.label,c.timezone,m.role"+state+" FROM child c JOIN membership m ON m.child_id=c.id WHERE m.actor_id=?"+where+" ORDER BY c.id",actor,...readArgs).all()).results;
     },
     async create(input: unknown){
       const {label,timezone}=z.object({label:z.string().trim().min(1).max(60),timezone:z.string().max(80).refine(x=>{try{new Intl.DateTimeFormat("en",{timeZone:x});return true;}catch{return false;}})}).strict().parse(input);
@@ -56,6 +63,34 @@ export function tracker(db: D1Database, actor: string, channel:"manage"|"mcp"|"w
       const result=await stmt("UPDATE child SET web_only=1 WHERE id=? AND EXISTS(SELECT 1 FROM membership WHERE child_id=? AND actor_id=? AND role='owner')",childId,childId,actor).run();
       if(!result.meta.changes)throw deny();
       return {webOnly:true};
+    },
+    async connections(child:unknown){
+      if(channel!=="web")throw deny();
+      const childId=uuid.parse(child);
+      const options = await stmt(`SELECT DISTINCT o."clientId" AS id, oc.name, oc."redirectUris" AS redirects,
+        EXISTS(SELECT 1 FROM profile_mcp_read_access g WHERE g.child_id=c.id AND g.actor_id=m.actor_id AND g.client_id=o."clientId") AS enabled
+        FROM membership m JOIN child c ON c.id=m.child_id JOIN "oauthConsent" o ON o."userId"=m.actor_id
+        JOIN "oauthClient" oc ON oc."clientId"=o."clientId"
+        WHERE c.id=? AND c.web_only=1 AND m.actor_id=? AND m.role='owner' AND COALESCE(oc.disabled,0)=0
+        AND EXISTS(SELECT 1 FROM json_each(o.scopes) WHERE value='mcp:access') ORDER BY id`,childId,actor).all();
+      return {connections:options.results.map(({id,name,redirects,enabled})=>{
+        const callbacks=JSON.parse(String(redirects)) as string[];
+        return {id,name,enabled,hosts:[...new Set(callbacks.map(uri=>new URL(uri).hostname))].join(", ")};
+      })};
+    },
+    async setConnection(input:unknown){
+      if(channel!=="web")throw deny();
+      const {childId,clientId,enabled,confirmed}=z.object({childId:uuid,clientId:z.string().min(1).max(256),enabled:z.boolean(),confirmed:z.literal(true).optional()}).strict().parse(input);
+      if(enabled&&!confirmed)throw new Failure(400,"Confirm read access for this connection.");
+      if(!enabled){
+        await stmt("DELETE FROM profile_mcp_read_access WHERE child_id=? AND actor_id=? AND client_id=?",childId,actor,clientId).run();
+        return {enabled};
+      }
+      const result=await stmt(`INSERT OR IGNORE INTO profile_mcp_read_access
+        SELECT c.id,m.actor_id,? FROM membership m JOIN child c ON c.id=m.child_id
+        WHERE c.id=? AND c.web_only=1 AND m.actor_id=? AND m.role='owner' AND ${connected}`,clientId,childId,actor,clientId).run();
+      if(!result.meta.changes && !(await this.connections(childId)).connections.some(x=>x.id===clientId&&x.enabled===1))throw deny();
+      return {enabled};
     },
     async invite(childId: string,input: unknown){
       const {accountId}=z.object({accountId:z.string().min(1).max(128)}).strict().parse(input);
@@ -96,14 +131,14 @@ export function tracker(db: D1Database, actor: string, channel:"manage"|"mcp"|"w
     },
     async query(input: unknown){
       const q=queryInput.parse(input);
-      const args: (string | number)[]=[q.childId,q.from,q.to,actor];
-      let filter="";
+      const args: (string | number)[]=[q.childId,q.from,q.to,actor,...readArgs];
+      let filter=channel==="mcp"&&connection?" AND (kind IN ('feeding','diaper','sleep','weight') OR EXISTS(SELECT 1 FROM child legacy WHERE legacy.id=event.child_id AND legacy.web_only=0))":"";
       if(q.kind){filter+=" AND kind=?";args.push(q.kind);}
       const descending=channel==="web";
       if(q.cursor){filter+=descending?" AND (occurred_at,id)<(?,?)":" AND (occurred_at,id)>(?,?)";args.push(q.cursor.at,q.cursor.id);}
       const [permission,data]=await db.batch([
-        stmt("SELECT c.timezone FROM membership m JOIN child c ON c.id=m.child_id WHERE m.child_id=? AND m.actor_id=?"+mode,q.childId,actor),
-        stmt("SELECT id,kind,occurred_at,recorded_at,actor_id,details FROM event WHERE child_id=? AND occurred_at>=? AND occurred_at<? AND "+access("m.child_id=event.child_id")+filter+(descending?" ORDER BY occurred_at DESC,id DESC LIMIT ?":" ORDER BY occurred_at,id LIMIT ?"),...args,q.limit+1)
+        stmt("SELECT c.timezone FROM membership m JOIN child c ON c.id=m.child_id WHERE m.child_id=? AND m.actor_id=?"+readMode,q.childId,actor,...readArgs),
+        stmt("SELECT id,kind,occurred_at,recorded_at,actor_id,details FROM event WHERE child_id=? AND occurred_at>=? AND occurred_at<? AND "+access("m.child_id=event.child_id",true)+filter+(descending?" ORDER BY occurred_at DESC,id DESC LIMIT ?":" ORDER BY occurred_at,id LIMIT ?"),...args,q.limit+1)
       ]);
       if(!permission.results.length) throw deny();
       const page=(data.results as unknown as EventRow[]).slice(0,q.limit);

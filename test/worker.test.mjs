@@ -13,7 +13,7 @@ test("Cloudflare Worker: OAuth and MCP caregiver lifecycle",async()=>{
   const mf=new Miniflare(convertV4MiniflareOptions({modules:true,script:outputFiles[0].text,d1Databases:["DB"],compatibilityDate:"2026-12-17",compatibilityFlags:["nodejs_compat"],bindings:{BASE_URL:base,BETTER_AUTH_SECRET:randomBytes(32).toString("hex"),SETUP_CODE:setup,ALLOW_DCR:"true",MCP_PUBLIC_ORIGIN:branded,MCP_API_ORIGIN:api,ALLOWED_MCP_CALLBACKS:"https://client.example.test/callback"}}));
   try{
     const db=await mf.getD1Database("DB");
-    for(const file of ["0001_auth.sql","0002_events.sql","0003_account_enrollment.sql","0004_email_enrollment.sql","0005_web_only_profiles.sql"]){
+    for(const file of ["0001_auth.sql","0002_events.sql","0003_account_enrollment.sql","0004_email_enrollment.sql","0005_web_only_profiles.sql","0006_profile_mcp_read_access.sql"]){
       const sql=await readFile(new URL("../migrations/"+file,import.meta.url),"utf8");
       for(const stmt of sql.trim().split(/;\s*(?=create |alter |$)/i).filter(x=>x.trim())) await db.prepare(stmt).run();
     }
@@ -51,10 +51,10 @@ test("Cloudflare Worker: OAuth and MCP caregiver lifecycle",async()=>{
     const register=new URL(discovery.registration_endpoint).pathname;
     const redirectUri="https://client.example.test/callback";
     const client=await check(await post(register,{client_name:"Synthetic test client",redirect_uris:[redirectUri],token_endpoint_auth_method:"none",grant_types:["authorization_code"],response_types:["code"],scope:"mcp:access"}),201);
-    async function tokenFor(user,resource=base+"/mcp"){
+    async function tokenFor(user,resource=base+"/mcp",selected=client){
       const verifier=randomBytes(32).toString("base64url");
       const challenge=createHash("sha256").update(verifier).digest("base64url");
-      const params=new URLSearchParams({client_id:client.client_id,response_type:"code",redirect_uri:redirectUri,scope:"mcp:access",resource,code_challenge:challenge,code_challenge_method:"S256",state:randomUUID()});
+      const params=new URLSearchParams({client_id:selected.client_id,response_type:"code",redirect_uri:redirectUri,scope:"mcp:access",resource,code_challenge:challenge,code_challenge_method:"S256",state:randomUUID()});
       const authorization=new URL(discovery.authorization_endpoint).pathname+"?"+params;
       const before=await fetch(authorization);
       assert.equal(before.status,302,await before.clone().text());
@@ -72,7 +72,7 @@ test("Cloudflare Worker: OAuth and MCP caregiver lifecycle",async()=>{
       const callback=new URL(c.url);
       assert.equal(callback.searchParams.get("state"),params.get("state"));
       const code=callback.searchParams.get("code");assert.ok(code,callback.href);
-      const r=await fetch(new URL(discovery.token_endpoint).pathname,{method:"POST",body:new URLSearchParams({grant_type:"authorization_code",client_id:client.client_id,redirect_uri:redirectUri,code,code_verifier:verifier,resource})});
+      const r=await fetch(new URL(discovery.token_endpoint).pathname,{method:"POST",body:new URLSearchParams({grant_type:"authorization_code",client_id:selected.client_id,redirect_uri:redirectUri,code,code_verifier:verifier,resource})});
       return (await check(r,200)).access_token;
     }
     const ownerToken=await tokenFor(owner), caregiverToken=await tokenFor(caregiver), outsiderToken=await tokenFor(outsider);
@@ -86,12 +86,15 @@ test("Cloudflare Worker: OAuth and MCP caregiver lifecycle",async()=>{
     assert.equal((await rpc(aliasToken,"tools/list",undefined,branded)).status,200);
     assert.equal((await rpc(caregiverToken,"tools/list")).status,200);
     const apiToken=await tokenFor(caregiver,api+"/mcp");
+    const ownerApiToken=await tokenFor(owner,api+"/mcp");
+    const otherClient=await check(await post(register,{client_name:"Other synthetic app",redirect_uris:[redirectUri],token_endpoint_auth_method:"none",grant_types:["authorization_code"],response_types:["code"],scope:"mcp:access"}),201);
+    const otherOwnerApiToken=await tokenFor(owner,api+"/mcp",otherClient);
     assert.equal((await rpc(apiToken,"tools/list",undefined,api)).status,200);
     assert.equal((await rpc(apiToken,"tools/list",undefined,branded)).status,401);
     assert.equal((await rpc(aliasToken,"tools/list",undefined,api)).status,401);
     assert.equal((await rpc(apiToken,"tools/list")).status,401);
-    async function tool(token,name,args){
-      const r=await rpc(token,"tools/call",{name,arguments:args});
+    async function tool(token,name,args,target=base){
+      const r=await rpc(token,"tools/call",{name,arguments:args},target);
       const body=await r.text();
       assert.equal(r.status,200,body);
       return JSON.parse(body.startsWith("event:")||body.startsWith("data:")?body.split("\n").find(x=>x.startsWith("data: ")).slice(6):body).result;
@@ -133,6 +136,24 @@ test("Cloudflare Worker: OAuth and MCP caregiver lifecycle",async()=>{
     assert.equal(webRead.events.length,6);
     assert.ok(webRead.events.some(v=>v.id===written.eventId&&v.details.consumedMl===0));
     await check(await webPost("/log/query",q,outsider.cookie),403);
+    const optIn={childId,clientId:client.client_id,enabled:true,confirmed:true};
+    assert.equal((await tool(ownerApiToken,"query_events",q,api)).isError,true);
+    await check(await webPost("/log/mcp-access",optIn,caregiver.cookie),403);
+    await check(await webPost("/log/mcp-access",{...optIn,confirmed:undefined},owner.cookie),400);
+    assert.ok((await check(await webPost("/log/connections",{childId},owner.cookie),200)).connections.some(c=>c.id===client.client_id&&!c.enabled));
+    await check(await webPost("/log/mcp-access",optIn,owner.cookie),200);
+    assert.ok((await check(await webPost("/log/connections",{childId},owner.cookie),200)).connections.some(c=>c.id===client.client_id&&c.enabled));
+    const opted=await tool(ownerApiToken,"query_events",{...q,kind:undefined},api);
+    assert.notEqual(opted.isError,true,JSON.stringify(opted));
+    assert.equal(JSON.parse(opted.content[0].text).events.length,5);
+    assert.ok(JSON.parse((await tool(ownerApiToken,"list_children",{},api)).content[0].text).some(c=>c.id===childId));
+    assert.equal((await tool(ownerApiToken,"log_event",webEv,api)).isError,true);
+    assert.equal((await tool(ownerToken,"query_events",q)).isError,true);
+    assert.equal((await tool(apiToken,"query_events",q,api)).isError,true);
+    assert.equal((await tool(otherOwnerApiToken,"query_events",q,api)).isError,true);
+    await check(await webPost("/log/mcp-access",{...optIn,enabled:false},owner.cookie),200);
+    assert.equal((await tool(ownerApiToken,"query_events",q,api)).isError,true);
+    await check(await webPost("/log/query",q,owner.cookie),200);
     await check(await post("/manage/children/"+childId+"/revoke",{accountId:caregiver.id},owner.cookie),200);
     assert.equal((await tool(caregiverToken,"query_events",q)).isError,true);
     assert.equal((await tool(caregiverToken,"log_event",ev)).isError,true);

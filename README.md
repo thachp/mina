@@ -44,3 +44,11 @@ The optional email control is shown only to an explicitly configured profile own
 Use `https://wilhelmina.dev/log` with a Mina passkey. The browser form logs feeding, diapers, sleep, and weight and shows a seven-day timeline. A profile owner can either create a new web-only profile or explicitly make an existing profile web-only. That setting is one-way in the app: it preserves entries and caregiver memberships but removes the profile from MCP listings and denies MCP reads and writes even with a previously issued token. It cannot retract copies already in another app. Existing profiles are not changed automatically.
 
 Current pilot gate: use fake data until passkey recovery, backup/restore and data export/deletion are verified. The new page and its APIs are same-origin, authenticated, non-cacheable, and do not use a hosted chat or analytics service. Saving a zero consumed amount is different from leaving the amount unknown.
+
+### Opt-in reports for private browser profiles
+
+Private browser profiles remain inaccessible to MCP by default. A profile owner can
+allow a specific OAuth connection to read feeding, diaper, sleep and weight from
+the primary API hostname. Browser logging continues. Free-text observations and
+MCP writes remain blocked, other accounts are not granted access, and revocation
+blocks subsequent reads without retracting data already stored by the client.
