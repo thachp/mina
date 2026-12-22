@@ -214,6 +214,9 @@ test("Branded browser onboarding keeps the same passkey at the original issuer",
     if(process.env.MINA_DASHBOARD_SCREENSHOT){
       await page.evaluate(()=>window.scrollTo(0,0));
       await page.screenshot({path:process.env.MINA_DASHBOARD_SCREENSHOT+"-manage-mobile.png"});
+      await page.locator("#manage-actions summary").click();
+      await page.screenshot({path:process.env.MINA_DASHBOARD_SCREENSHOT+"-actions-mobile.png"});
+      await page.keyboard.press("Escape");
     }
     await page.getByLabel("Restore access to this profile").check();
     await page.getByRole("button",{name:"Restore profile"}).click();

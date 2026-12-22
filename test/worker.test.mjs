@@ -80,7 +80,7 @@ test("Cloudflare Worker: OAuth and MCP caregiver lifecycle",async()=>{
       const code=callback.searchParams.get("code");assert.ok(code,callback.href);
       const r=await fetch(new URL(discovery.token_endpoint).pathname,{method:"POST",body:new URLSearchParams({grant_type:"authorization_code",client_id:selected.client_id,redirect_uri:callbackUri,code,code_verifier:verifier,resource})});
       const result=await check(r,200);
-      return full?result:result.access_token;
+      return full?{...result,sessionCookie:updated}:result.access_token;
     }
     const ownerToken=await tokenFor(owner), caregiverToken=await tokenFor(caregiver), outsiderToken=await tokenFor(outsider);
     async function rpc(token,method,params,target=base){
@@ -106,6 +106,11 @@ test("Cloudflare Worker: OAuth and MCP caregiver lifecycle",async()=>{
     assert.ok(initial.refresh_token);
     assert.equal(initial.expires_in,3600);
     assert.equal((await rpc(initial.access_token,"tools/list",undefined,api)).status,200);
+    // Moving browser sign-out to Manage must not revoke an explicitly renewable
+    // app grant or change another caregiver's independently authorized access.
+    await check(await post("/manage/sign-out",{},initial.sessionCookie),200);
+    assert.equal((await fetch("/manage/me",{headers:{cookie:initial.sessionCookie}})).status,401);
+    assert.equal((await rpc(ownerToken,"tools/list")).status,200);
     const refresh=async(refreshToken)=>fetch(new URL(discovery.token_endpoint).pathname,{method:"POST",body:new URLSearchParams({grant_type:"refresh_token",client_id:renewable.client_id,refresh_token:refreshToken,resource:api+"/mcp"})});
     const renewed=await check(await refresh(initial.refresh_token),200);
     assert.ok(renewed.refresh_token&&renewed.refresh_token!==initial.refresh_token);
