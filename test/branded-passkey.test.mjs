@@ -1,0 +1,98 @@
+import {test} from "node:test";
+import assert from "node:assert/strict";
+import {access,mkdtemp,readFile,rm} from "node:fs/promises";
+import {tmpdir} from "node:os";
+import {join} from "node:path";
+import {execFileSync} from "node:child_process";
+import {createHash,createPublicKey,randomBytes} from "node:crypto";
+import {createServer} from "node:https";
+import {build} from "esbuild";
+import {Miniflare,convertV4MiniflareOptions} from "miniflare";
+import {chromium} from "playwright-core";
+
+const chrome=process.env.MINA_CHROME??(process.platform==="darwin"?"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome":chromium.executablePath());
+const installed=await access(chrome).then(()=>true,()=>false);
+
+test("Branded browser onboarding keeps the same passkey at the original issuer",{
+  skip:installed?false:"Set MINA_CHROME to a Chromium executable",timeout:60_000
+},async()=>{
+  const canonical="https://auth.mina.test",branded="https://wilhelmina.test",setup=randomBytes(24).toString("hex");
+  const scratch=await mkdtemp(join(tmpdir(),"mina-ror-test-"));
+  let browser,server,mf;
+  try{
+    const key=join(scratch,"key.pem"),cert=join(scratch,"cert.pem");
+    execFileSync("openssl",["req","-x509","-nodes","-newkey","rsa:2048","-days","1","-keyout",key,"-out",cert,
+      "-subj","/CN=auth.mina.test","-addext","subjectAltName=DNS:auth.mina.test,DNS:wilhelmina.test"],{stdio:"ignore"});
+    const certBytes=await readFile(cert);
+    // Only trust this specific disposable development certificate in a new, isolated browser instance.
+    const spki=createHash("sha256").update(createPublicKey(certBytes).export({type:"spki",format:"der"})).digest("base64");
+    const {outputFiles}=await build({entryPoints:["src/index.ts"],bundle:true,format:"esm",platform:"neutral",mainFields:["module","main"],external:["node:*","cloudflare:*"],write:false});
+    mf=new Miniflare(convertV4MiniflareOptions({modules:true,script:outputFiles[0].text,d1Databases:["DB"],compatibilityDate:"2026-12-17",compatibilityFlags:["nodejs_compat"],bindings:{
+      BASE_URL:canonical,MCP_PUBLIC_ORIGIN:branded,BETTER_AUTH_SECRET:randomBytes(32).toString("hex"),SETUP_CODE:setup
+    }}));
+    const db=await mf.getD1Database("DB");
+    for(const file of ["0001_auth.sql","0002_events.sql","0003_account_enrollment.sql"]){
+      const sql=await readFile(new URL("../migrations/"+file,import.meta.url),"utf8");
+      for(const stmt of sql.trim().split(/;\s*(?=create |$)/i).filter(x=>x.trim())) await db.prepare(stmt).run();
+    }
+    let relatedRequests=0;
+    server=createServer({key:await readFile(key),cert:certBytes},async(req,res)=>{
+      try{
+        if(!["auth.mina.test","wilhelmina.test"].includes(req.headers.host))throw Error("Synthetic host not allowed");
+        const input=new URL(req.url,"https://"+req.headers.host);
+        if(input.origin===canonical&&input.pathname==="/.well-known/webauthn")relatedRequests++;
+        const chunks=[];for await(const chunk of req)chunks.push(chunk);
+        const response=await mf.dispatchFetch(input.href,{method:req.method,headers:req.headers,redirect:"manual",
+          ...(!["GET","HEAD"].includes(req.method)?{body:Buffer.concat(chunks)}:{})});
+        for(const [k,v] of response.headers)if(!["set-cookie","content-encoding","content-length","transfer-encoding"].includes(k))res.setHeader(k,v);
+        const cookies=response.headers.getSetCookie(); if(cookies.length)res.setHeader("Set-Cookie",cookies);
+        res.statusCode=response.status;res.end(Buffer.from(await response.arrayBuffer()));
+      }catch{res.statusCode=500;res.end("Synthetic HTTPS harness error");}
+    });
+    await new Promise((resolve,reject)=>server.once("error",reject).listen(0,"127.0.0.1",resolve));
+    const port=server.address().port;
+    const direct=(path,body,cookie)=>mf.dispatchFetch(canonical+path,{method:"POST",headers:{origin:canonical,"content-type":"application/json",...(cookie?{cookie}:{})},body:JSON.stringify(body)});
+    const owner=await direct("/signup",{setupCode:setup,email:"ror-owner@example.test",name:"Synthetic owner",password:randomBytes(18).toString("hex")});
+    assert.equal(owner.status,200);
+    const cookie=owner.headers.getSetCookie().map(s=>s.split(";")[0]).join("; ");
+    assert.equal((await direct("/manage/children",{label:"Synthetic profile",timezone:"America/Los_Angeles"},cookie)).status,201);
+    const invite=await direct("/manage/enrollment",{},cookie);assert.equal(invite.status,201);
+    const {code}=await invite.json();
+
+    browser=await chromium.launch({executablePath:chrome,headless:true,args:[
+      "--no-proxy-server",
+      "--host-resolver-rules=MAP auth.mina.test 127.0.0.1:"+port+", MAP wilhelmina.test 127.0.0.1:"+port,
+      "--ignore-certificate-errors-spki-list="+spki
+    ]});
+    const context=await browser.newContext();
+    const page=await context.newPage();
+    const cdp=await context.newCDPSession(page);
+    await cdp.send("WebAuthn.enable");
+    await cdp.send("WebAuthn.addVirtualAuthenticator",{options:{protocol:"ctap2",transport:"internal",hasResidentKey:true,hasUserVerification:true,isUserVerified:true,automaticPresenceSimulation:true}});
+    await page.goto(branded+"/onboard#"+code);
+    await page.getByRole("button",{name:"Create passkey"}).click();
+    await page.waitForURL(branded+"/manage",{timeout:12_000}).catch(async e=>{throw Error(await page.locator("#status").textContent()||e.message);});
+    await page.waitForFunction(()=>document.querySelector("#state").textContent.includes("Your account ID:"));
+    const account=(await page.locator("#state").textContent()).split("\n")[0];
+    assert.ok(relatedRequests>0,"Expected browser validation of the relying party's related-origin document");
+
+    await page.getByLabel("Profile label").fill("Synthetic branded profile");
+    await page.getByRole("button",{name:"Create profile"}).click();
+    await page.getByText("Profile created",{exact:true}).waitFor({timeout:3000});
+    await page.getByRole("button",{name:"Create private account link"}).click();
+    const href=await page.locator("#status a").getAttribute("href",{timeout:3000});
+    assert.equal(new URL(href).origin,branded);
+    assert.match(new URL(href).hash,/^#[a-f0-9]{64}$/);
+
+    await page.goto(canonical+"/sign-in");
+    await page.getByRole("button",{name:"Sign in with a passkey"}).click();
+    await page.waitForURL(canonical+"/manage",{timeout:12_000}).catch(async e=>{throw Error(await page.locator("#status").textContent()||e.message);});
+    await page.waitForFunction(()=>document.querySelector("#state").textContent.includes("Your account ID:"));
+    assert.equal((await page.locator("#state").textContent()).split("\n")[0],account);
+  }finally{
+    await browser?.close();
+    if(server)await new Promise(r=>server.close(r));
+    await mf?.dispose();
+    await rm(scratch,{recursive:true,force:true});
+  }
+});

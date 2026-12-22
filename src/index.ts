@@ -39,26 +39,37 @@ function permittedCallbacks(env: Env){
   }
   return callbacks;
 }
-export function authOptions(env: Env){
-  const origin=originOf(env), callbacks=permittedCallbacks(env);
-  const additionalResources=[...brandedOrigins(env)].filter(host=>host!==origin).map(host=>host+"/mcp");
-  const registration=env.ALLOW_DCR==="true" && callbacks.size>0;
+function browserOrigin(env:Env){
+  return env.MCP_PUBLIC_ORIGIN?new URL(env.MCP_PUBLIC_ORIGIN).origin:originOf(env);
+}
+function commonAuthOptions(env:Env,webOrigin:string){
   if(!env.BETTER_AUTH_SECRET || env.BETTER_AUTH_SECRET.length<32) throw Error("Missing auth secret");
   return {
-    baseURL:origin, secret:env.BETTER_AUTH_SECRET, trustedOrigins:[origin],
+    baseURL:webOrigin, secret:env.BETTER_AUTH_SECRET, trustedOrigins:[webOrigin],
     database:{dialect:new D1Dialect({database:env.DB}),type:"sqlite" as const,transaction:false},
     disabledPaths:["/token"],
-    emailAndPassword:{enabled:true,minPasswordLength:12},
     rateLimit:{enabled:true,storage:"database" as const,window:60,max:120},
-    plugins:[passkey({
-      rpID:new URL(origin).hostname,rpName:"Mina",origin,
+  };
+}
+function browserPasskey(env:Env,webOrigin:string){
+  return passkey({
+      rpID:new URL(originOf(env)).hostname,rpName:"Mina",origin:webOrigin,
       authenticatorSelection:{residentKey:"required",userVerification:"required"},
       registration:{
         requireSession:false,
         resolveUser:({context})=>enrollment(env.DB).pending(context??""),
         afterVerification:({context,user})=>enrollment(env.DB).redeem(context,user.id),
       },
-    }),jwt({disableSettingJwtHeader:true}),mcp({
+  });
+}
+export function authOptions(env: Env){
+  const origin=originOf(env), callbacks=permittedCallbacks(env);
+  const additionalResources=[...brandedOrigins(env)].filter(host=>host!==origin).map(host=>host+"/mcp");
+  const registration=env.ALLOW_DCR==="true" && callbacks.size>0;
+  return {
+    ...commonAuthOptions(env,origin),
+    emailAndPassword:{enabled:true,minPasswordLength:12},
+    plugins:[browserPasskey(env,origin),jwt({disableSettingJwtHeader:true}),mcp({
       loginPage:"/sign-in",consentPage:"/consent",resource:origin+"/mcp",
       resources:additionalResources,
       clientRegistrationDefaultResources:additionalResources,
@@ -90,7 +101,12 @@ function handlerFor(db: D1Database,actor: string){
   },{legacy:"stateless"});
 }
 
-const form=(name: string,body: string)=>new Response('<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>'+name+'</title><h1>'+name+'</h1>'+body+'<p id="status" role="status"></p><script src="/ui.js" defer></script></html>',{headers:pageHeaders});
+const form=(name:string,body:string,inviteOrigin:string,compatibilityOrigin="")=>new Response(
+  '<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>'+name+
+  '</title><main data-invite-origin="'+inviteOrigin+'" data-compatibility-origin="'+compatibilityOrigin+'"><h1>'+name+'</h1>'+body+
+  '<p id="status" role="status"></p>'+(compatibilityOrigin?'<p id="compatibility" hidden><a id="compatibility-link">Use the original sign-in address instead</a></p>':'')+
+  '</main><script src="/ui.js" defer></script></html>',{headers:pageHeaders});
+
 const passwordLogin='<form id="login"><label>Email <input name="email" type="email" required></label><br><label>Password <input name="password" type="password" required minlength="12"></label><br><button>Sign in</button></form>';
 const htmlLogin='<p>Use your existing Mina passkey. If this is your first visit, open your private account invitation first.</p><form id="passkey-login"><button>Sign in with a passkey</button></form>';
 const htmlSetup='<form id="setup"><label>Name <input name="name" required></label><br><label>Email <input name="email" type="email" required></label><br><label>Password <input name="password" type="password" required minlength="12"></label><br><label>Setup code <input name="setupCode" type="password" required></label><br><button>Create account</button></form>';
@@ -104,11 +120,38 @@ const bind=(id,fn)=>document.getElementById(id)?.addEventListener("submit",async
 const oauth_query=location.search.slice(1);
 const inviteCode=location.pathname==="/onboard"?location.hash.slice(1):"";
 if(inviteCode) history.replaceState(null,"",location.pathname);
+const config=document.querySelector("main");
+const original=config?.dataset.compatibilityOrigin;
+const compatibility=document.querySelector("#compatibility");
+const compatibilityLink=document.querySelector("#compatibility-link");
+if(original&&compatibilityLink){
+  const url=new URL(location.pathname==="/onboard"?"/onboard":"/sign-in",original);
+  if(/^[a-f0-9]{64}$/.test(inviteCode))url.hash=inviteCode;
+  compatibilityLink.href=url.href;
+}
+const checkRelatedOrigin=async ()=>{
+  if(original&&typeof PublicKeyCredential.getClientCapabilities==="function"){
+    const caps=await PublicKeyCredential.getClientCapabilities().catch(()=>({}));
+    if(caps.relatedOrigins===false){
+      if(compatibility)compatibility.hidden=false;
+      throw Error("This browser requires the original sign-in link below. Your passkey will still work there.");
+    }
+  }
+};
+const createCredential=async options=>{
+  try{return await navigator.credentials.create({publicKey:PublicKeyCredential.parseCreationOptionsFromJSON(options)});}
+  catch(e){if(compatibility&&(e.name==="SecurityError"||e.name==="NotSupportedError"))compatibility.hidden=false;throw e;}
+};
+const getCredential=async options=>{
+  try{return await navigator.credentials.get({publicKey:PublicKeyCredential.parseRequestOptionsFromJSON(options)});}
+  catch(e){if(compatibility&&(e.name==="SecurityError"||e.name==="NotSupportedError"))compatibility.hidden=false;throw e;}
+};
 bind("onboard",async ()=>{
   const PublicKey=window.PublicKeyCredential;
   if(!PublicKey?.parseCreationOptionsFromJSON) throw Error("Use a browser that supports passkeys.");
+  await checkRelatedOrigin();
   const options=await call("/passkey/enroll/options",{code:inviteCode});
-  const credential=await navigator.credentials.create({publicKey:PublicKey.parseCreationOptionsFromJSON(options)});
+  const credential=await createCredential(options);
   if(!credential) throw Error("Passkey creation was cancelled.");
   await call("/api/auth/passkey/verify-registration",{response:credential.toJSON(),createSession:true});
   location.assign("/manage");
@@ -116,8 +159,9 @@ bind("onboard",async ()=>{
 bind("passkey-login",async ()=>{
   const PublicKey=window.PublicKeyCredential;
   if(!PublicKey?.parseRequestOptionsFromJSON) throw Error("Use a browser that supports passkeys.");
+  await checkRelatedOrigin();
   const options=await call("/api/auth/passkey/generate-authenticate-options");
-  const credential=await navigator.credentials.get({publicKey:PublicKey.parseRequestOptionsFromJSON(options)});
+  const credential=await getCredential(options);
   if(!credential) throw Error("Passkey sign-in was cancelled.");
   const b=await call("/api/auth/passkey/verify-authentication",{response:credential.toJSON(),...(oauth_query?{oauth_query}:{})});
   if(oauth_query&&!b.url) throw Error("Start the MCP connection again.");
@@ -125,7 +169,10 @@ bind("passkey-login",async ()=>{
 });
 bind("enrollment",async ()=>{
   const b=await call("/manage/enrollment",{});
-  status.textContent="Share this 30-minute link privately. It creates an account, not profile access: "+location.origin+"/onboard#"+b.code;
+  const link=document.createElement("a");
+  link.href=new URL("/onboard#"+b.code,config?.dataset.inviteOrigin||location.origin).href;
+  link.textContent=link.href;
+  status.replaceChildren("Share this 30-minute link privately. It creates an account, not profile access: ",link);
 });
 bind("login",async d=>{const b=await call("/api/auth/sign-in/email",{...d,...(oauth_query?{oauth_query}:{})});location.assign(b.url||"/manage");});
 bind("setup",async d=>{await call("/signup",d);location.assign("/manage");});
@@ -140,15 +187,18 @@ export default {async fetch(request: Request,env: Env){
   try {
     const url=new URL(request.url), origin=originOf(env), branded=brandedOrigins(env), path=url.pathname;
     if(url.origin!==origin && !branded.has(url.origin)) return json({error:"Unknown host"},404);
-    const auth=betterAuth(authOptions(env)), resource=url.origin+"/mcp";
-    if(url.origin===origin&&path==="/.well-known/oauth-authorization-server/api/auth") return oauthProviderAuthServerMetadata(auth)(request);
+    const issuer=betterAuth(authOptions(env)), resource=url.origin+"/mcp", web=browserOrigin(env);
+    if(url.origin===origin&&path==="/.well-known/webauthn"&&request.method==="GET"){
+      return json({origins:web===origin?[]:[web]});
+    }
+    if(url.origin===origin&&path==="/.well-known/oauth-authorization-server/api/auth") return oauthProviderAuthServerMetadata(issuer)(request);
     if(path==="/.well-known/oauth-protected-resource/mcp"||path==="/.well-known/oauth-protected-resource"){
       return json({resource,authorization_servers:[origin+"/api/auth"],scopes_supported:[scope],bearer_methods_supported:["header"]});
     }
     if(path==="/mcp"){
       if(request.headers.has("Origin")&&request.headers.get("Origin")!==url.origin) return json({error:"Origin denied"},403);
       if(request.method!=="POST") return new Response(null,{status:405,headers:{Allow:"POST"}});
-      return await requireMcpAuth(auth,(req,claims)=>typeof claims.sub==="string"
+      return await requireMcpAuth(issuer,(req,claims)=>typeof claims.sub==="string"
         ?handlerFor(env.DB,claims.sub).fetch(req):json({error:"Unknown account"},401),{resource,requiredScopes:[scope]})(request);
     }
     if(url.origin!==origin){
@@ -156,17 +206,26 @@ export default {async fetch(request: Request,env: Env){
       // The new hostname is a distinct OAuth resource, not a token-forwarding alias.
       if(request.method==="GET"&&path==="/"){
         const primary=env.MCP_API_ORIGIN?new URL(env.MCP_API_ORIGIN).origin+"/mcp":resource;
-        return new Response('<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Wilhelmina</title><main><h1>Wilhelmina</h1><p>Private caregiver tracker. Test data only.</p><p><a href="'+origin+'/sign-in">Sign in to Mina</a> to use your existing passkey.</p><p>MCP endpoint: <code>'+primary+'</code></p></main></html>',{headers:pageHeaders});
+        return new Response('<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Wilhelmina</title><main><h1>Wilhelmina</h1><p>Private caregiver tracker. Test data only.</p><p><a href="'+web+'/sign-in">Sign in to Mina</a> to use your existing passkey.</p><p>MCP endpoint: <code>'+primary+'</code></p></main></html>',{headers:pageHeaders});
       }
-      if(request.method==="GET"&&(path==="/sign-in"||path==="/manage")){
-        return new Response(null,{status:302,headers:{"Cache-Control":"no-store",Location:origin+path}});
+      if(url.origin!==web){
+        if(request.method==="GET"&&(path==="/sign-in"||path==="/manage")){
+          return new Response(null,{status:302,headers:{"Cache-Control":"no-store",Location:web+path}});
+        }
+        return json({error:"Not found"},404);
       }
-      return json({error:"Not found"},404);
+      // Host-only sessions on the branded web origin. OAuth stays on the original issuer.
+      if(path==="/consent"||path==="/signup"||path==="/setup"||
+        (path.startsWith("/api/auth/")&&!path.startsWith("/api/auth/passkey/")))
+        return json({error:"Not found"},404);
     }
+    const actionOrigin=url.origin;
+    const auth=actionOrigin===origin?issuer:betterAuth({...commonAuthOptions(env,actionOrigin),plugins:[browserPasskey(env,actionOrigin)]});
+    const page=(title:string,body:string)=>form(title,body,web,actionOrigin===origin?"":origin);
     if(path==="/api/auth/sign-up/email") return json({error:"Use account setup"},404);
     if(path==="/api/auth/passkey/generate-register-options") return json({error:"Use a private account invitation"},404);
     if(path==="/passkey/enroll/options"&&request.method==="POST"){
-      if(request.headers.get("Origin")!==origin) return json({error:"Origin denied"},403);
+      if(request.headers.get("Origin")!==actionOrigin) return json({error:"Origin denied"},403);
       const session=await auth.api.getSession({headers:request.headers});
       if(session) return json({error:"Open the link in a signed-out browser window"},409);
       const payload=await request.json<{code?:string}>();
@@ -175,7 +234,7 @@ export default {async fetch(request: Request,env: Env){
         if(e instanceof Error && "statusCode" in e && e.statusCode===403) return json({error:"This account invite is invalid or expired"},403);
         throw e;
       }
-      const target=new URL(origin+"/api/auth/passkey/generate-register-options");
+      const target=new URL(actionOrigin+"/api/auth/passkey/generate-register-options");
       target.searchParams.set("context",account.digest);
       const reply=await auth.handler(new Request(target,{headers:request.headers}));
       const headers=new Headers(reply.headers);
@@ -199,13 +258,17 @@ export default {async fetch(request: Request,env: Env){
     }
     if(request.method==="GET"){
       if(path==="/ui.js") return new Response(ui,{headers:{"Content-Type":"text/javascript; charset=utf-8","Cache-Control":"no-store","X-Content-Type-Options":"nosniff"}});
-      if(path==="/"||path==="/sign-in") return form("Caregiver sign-in",htmlLogin+(env.SETUP_CODE?passwordLogin:""));
-      if(path==="/onboard") return form("Set up your caregiver passkey",htmlOnboard);
-      if(path==="/setup"&&env.SETUP_CODE) return form("Private account setup",htmlSetup);
-      if(path==="/consent") return form("Connect an MCP client",'<p>Allow the client that started this request to read and log events for your shared profiles. Only allow a connection you just initiated.</p><form id="consent"><button value="yes">Allow</button><button value="no">Deny</button></form>');
-      if(path==="/manage") return form("Manage caregiver access",htmlManage);
+      if(path==="/"||path==="/sign-in") return page("Caregiver sign-in",htmlLogin+(env.SETUP_CODE&&actionOrigin===origin?passwordLogin:""));
+      if(path==="/onboard") return page("Set up your caregiver passkey",htmlOnboard);
+      if(path==="/setup"&&env.SETUP_CODE) return page("Private account setup",htmlSetup);
+      if(path==="/consent") return page("Connect an MCP client",'<p>Allow the client that started this request to read and log events for your shared profiles. Only allow a connection you just initiated.</p><form id="consent"><button value="yes">Allow</button><button value="no">Deny</button></form>');
+      if(path==="/manage"){
+        const session=await auth.api.getSession({headers:request.headers});
+        if(!session)return new Response(null,{status:302,headers:{"Cache-Control":"no-store",Location:"/sign-in"}});
+        return page("Manage caregiver access",htmlManage);
+      }
     }
-    if(request.method==="POST"&&request.headers.get("Origin")!==origin) return json({error:"Origin denied"},403);
+    if(request.method==="POST"&&request.headers.get("Origin")!==actionOrigin) return json({error:"Origin denied"},403);
     if(path==="/signup"&&request.method==="POST"){
       const {setupCode,email,password,name}=await request.json<{setupCode?:string,email?:string,password?:string,name?:string}>();
       if(!env.SETUP_CODE || env.SETUP_CODE.length<32 || setupCode!==env.SETUP_CODE) return json({error:"Invalid setup code"},403);
