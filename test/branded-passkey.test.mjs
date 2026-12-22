@@ -185,6 +185,16 @@ test("Branded browser onboarding keeps the same passkey at the original issuer",
     await page.getByRole("button",{name:"Sign out"}).click();
     await page.waitForURL(branded+"/sign-in",{timeout:4000});
     await page.goto(branded+"/log");
+    await page.waitForURL(branded+"/sign-in#log",{timeout:4000});
+    await page.getByRole("button",{name:"Sign in with a passkey"}).click();
+    await page.waitForURL(branded+"/log",{timeout:5000});
+    await page.getByRole("button",{name:"Sign out"}).click();
+    await page.waitForURL(branded+"/sign-in",{timeout:4000});
+    await page.getByRole("button",{name:"Sign in with a passkey"}).click();
+    await page.waitForURL(branded+"/dashboard",{timeout:5000});
+    await page.getByRole("heading",{name:"Care dashboard",exact:true}).waitFor({timeout:3500});
+    await page.goto(branded+"/log");
+    await page.getByRole("button",{name:"Sign out"}).click();
     await page.waitForURL(branded+"/sign-in",{timeout:4000});
 
     await page.goto(branded+"/manage#inviteProfile=1f63bbdd-c4fa-4ef4-8e43-49379c33cc89&inviteAccount=synthetic-caregiver");
@@ -217,7 +227,7 @@ test("Branded browser onboarding keeps the same passkey at the original issuer",
     const secondKey=(await secondCdp.send("WebAuthn.addVirtualAuthenticator",{options})).authenticatorId;
     await secondCdp.send("WebAuthn.addCredential",{authenticatorId:secondKey,credential:newKeys[0]});
     await second.goto(branded+"/manage");
-    await second.waitForURL(branded+"/sign-in",{timeout:5000});
+    await second.waitForURL(branded+"/sign-in?next=manage",{timeout:5000});
     await second.getByRole("button",{name:"Sign in with a passkey"}).click();
     await second.waitForURL(branded+"/manage",{timeout:5500}).catch(async e=>{throw Error(await second.locator("#status").textContent()||e.message);});
     await second.waitForFunction(()=>document.querySelector("#state").textContent.includes("Synthetic branded profile"));

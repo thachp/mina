@@ -317,7 +317,7 @@ export async function careLog(request:Request,db:D1Database,getActor:()=>Promise
   if(request.method==="GET"&&path==="/log/style.css")return new Response(style,{headers:{...privateHeaders,"Content-Type":"text/css;charset=utf-8"}});
   if(request.method==="GET"&&path==="/log/app.js")return new Response(js,{headers:{...privateHeaders,"Content-Type":"text/javascript;charset=utf-8"}});
   if(request.method==="GET"&&path==="/log"){
-    if(!await getActor())return new Response(null,{status:302,headers:{...privateHeaders,Location:"/sign-in"}});
+    if(!await getActor())return new Response(null,{status:302,headers:{...privateHeaders,Location:"/sign-in#log"}});
     return new Response(html,{headers:{...privateHeaders,"Content-Type":"text/html;charset=utf-8","Content-Security-Policy":csp}});
   }
   if(request.method==="GET"&&path==="/log/attach.js")return new Response(attachJs,{headers:{...privateHeaders,"Content-Type":"text/javascript;charset=utf-8"}});

@@ -154,15 +154,19 @@ const fillDataProfiles=profiles=>{
 document.querySelector("#delete-profile")?.addEventListener("change",()=>{
   deletionVerifiedFor=null;document.querySelector("#delete-confirm").disabled=true;document.querySelector('#profile-delete input[name=confirm]').value="";
 });
-const oauth_query=location.search.slice(1);
+const requestedManage=location.pathname==="/sign-in"&&location.search==="?next=manage";
+const oauth_query=requestedManage?"":location.search.slice(1);
 const signInReturn=(()=>{
   if(location.pathname!=="/sign-in"||oauth_query)return "/manage";
   if(location.hash==="#dashboard")return "/dashboard";
+  if(location.hash==="#log")return "/log";
   if(location.hash==="#archived-profiles")return "/manage"+location.hash;
   const p=new URLSearchParams(location.hash.slice(1));
   const event=p.get("photoEvent");
   if(event&&/^[a-f0-9-]{36}$/i.test(event))return "/log/attach/"+event;
-  return "/manage"+(p.has("inviteProfile")&&p.has("inviteAccount")?location.hash:"");
+  if(p.has("inviteProfile")&&p.has("inviteAccount"))return "/manage"+location.hash;
+  if(requestedManage)return "/manage";
+  return location.origin===document.querySelector("main")?.dataset.inviteOrigin?"/dashboard":"/manage";
 })();
 const inviteCode=location.pathname==="/onboard"?location.hash.slice(1):"";
 if(inviteCode) history.replaceState(null,"",location.pathname);
@@ -415,7 +419,7 @@ export default {async fetch(request: Request,env: Env){
       if(path==="/consent") return page("Connect an MCP client",'<p>Allow the client that started this request to use Mina tools. Private profiles stay private until you grant read access separately. Only allow a connection you just initiated.</p><form id="consent"><button value="yes">Allow</button><button value="no">Deny</button></form>');
       if(path==="/manage"){
         const session=await auth().api.getSession({headers:request.headers});
-        if(!session)return new Response(null,{status:302,headers:{"Cache-Control":"no-store",Location:"/sign-in"}});
+        if(!session)return new Response(null,{status:302,headers:{"Cache-Control":"no-store",Location:"/sign-in?next=manage"}});
         const recipient=actionOrigin===web?emailRecipient(env,session.user.id):null;
         const emailForm=recipient?'<section><h2>Email an account invitation</h2><p>To: '+recipient+'. This only sends a one-time test account link, not profile access.</p><form id="email-invite"><button>Send email invite</button></form></section>':"";
         return page("Manage caregiver access",(emailForm?'<div class="settings-top">'+emailForm+'</div>':"")+htmlBackup+htmlManage+htmlData,true);
