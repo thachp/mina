@@ -152,8 +152,9 @@ test("Cloudflare Worker: OAuth and MCP caregiver lifecycle",async()=>{
       return JSON.parse(body.startsWith("event:")||body.startsWith("data:")?body.split("\n").find(x=>x.startsWith("data: ")).slice(6):body).result;
     }
     const currentTools=await (await rpc(ownerApiToken,"tools/list",undefined,api)).text();
-    assert.match(currentTools,/invite_caregiver_by_email|accept_email_invite/);
-    for(const name of ["create_profile","invite_caregiver","accept_invite","archive_profile","get_sleep_timer","start_sleep_timer","end_sleep_timer"]) assert.match(currentTools,new RegExp(name));
+    assert.match(currentTools,/invite_caregiver_by_email/);
+    assert.doesNotMatch(currentTools,/"name":"(?:invite_caregiver|accept_invite|accept_email_invite)"/);
+    for(const name of ["create_profile","invite_caregiver_by_email","archive_profile","get_sleep_timer","start_sleep_timer","end_sleep_timer"]) assert.match(currentTools,new RegExp(name));
     assert.doesNotMatch(await (await rpc(ownerToken,"tools/list")).text(),/create_profile|invite_caregiver|accept_invite|archive_profile/);
     const created=await tool(ownerApiToken,"create_profile",{label:"Synthetic MCP-created profile",timezone:"America/Los_Angeles"},api);
     assert.notEqual(created.isError,true,JSON.stringify(created));
@@ -163,21 +164,17 @@ test("Cloudflare Worker: OAuth and MCP caregiver lifecycle",async()=>{
     assert.ok(ownerManage.children.some(c=>c.id===privateId&&c.role==="owner"&&c.webOnly===1));
     const privateList=JSON.parse((await tool(ownerApiToken,"list_children",{},api)).content[0].text);
     assert.ok(!privateList.some(c=>c.id===privateId));
-    const inviteArgs={childId:privateId,accountId:caregiver.id};
     const emailDraft=JSON.parse((await tool(ownerApiToken,"invite_caregiver_by_email",{childId:privateId,email:"recipient@example.test"},api)).content[0].text);
     assert.equal(new URLSearchParams(new URL(emailDraft.reviewUrl).hash.slice(1)).get("inviteEmail"),"recipient@example.test");
     assert.equal((await db.prepare("SELECT COUNT(*) n FROM profile_email_invite").first()).n,0);
-    assert.equal((await tool(apiToken,"invite_caregiver",inviteArgs,api)).isError,true);
-    const draft=JSON.parse((await tool(ownerApiToken,"invite_caregiver",inviteArgs,api)).content[0].text);
-    const review=new URL(draft.reviewUrl);
-    assert.equal(review.origin,branded);
-    assert.equal(review.pathname,"/manage");
-    assert.equal(new URLSearchParams(review.hash.slice(1)).get("inviteAccount"),caregiver.id);
+    assert.equal((await tool(apiToken,"invite_caregiver_by_email",{childId:privateId,email:"recipient@example.test"},api)).isError,true);
+    const review=new URL(emailDraft.reviewUrl);
+    assert.equal(review.origin,branded);assert.equal(review.pathname,"/manage");
     assert.equal((await db.prepare("SELECT COUNT(*) AS n FROM invitation WHERE child_id=?").bind(privateId).first()).n,0);
     const {code:privateCode}=await check(await post("/manage/children/"+privateId+"/invite",{accountId:caregiver.id},owner.cookie),200);
-    assert.equal((await tool(outsiderApiToken,"accept_invite",{code:privateCode},api)).isError,true);
-    assert.equal(JSON.parse((await tool(apiToken,"accept_invite",{code:privateCode},api)).content[0].text).accepted,true);
-    assert.equal((await tool(apiToken,"accept_invite",{code:privateCode},api)).isError,true);
+    await check(await post("/manage/accept",{code:privateCode},outsider.cookie),403);
+    await check(await post("/manage/accept",{code:privateCode},caregiver.cookie),200);
+    await check(await post("/manage/accept",{code:privateCode},caregiver.cookie),403);
     const caregiverManage=await check(await fetch("/manage/me",{headers:{cookie:caregiver.cookie}}),200);
     assert.ok(caregiverManage.children.some(c=>c.id===privateId&&c.role==="caregiver"&&c.webOnly===1));
     assert.ok(!JSON.parse((await tool(apiToken,"list_children",{},api)).content[0].text).some(c=>c.id===privateId));
@@ -401,7 +398,7 @@ test("Cloudflare Worker: OAuth and MCP caregiver lifecycle",async()=>{
     assert.equal((await tool(ownerApiToken,"query_events",privateQuery,api)).isError,true);
     assert.ok(!JSON.parse((await tool(ownerApiToken,"list_children",{},api)).content[0].text).some(c=>c.id===privateId));
     await check(await post("/manage/children/"+privateId+"/invite",{accountId:outsider.id},owner.cookie),403);
-    assert.equal((await tool(outsiderApiToken,"accept_invite",{code:pendingCode},api)).isError,true);
+    await check(await post("/manage/accept",{code:pendingCode},outsider.cookie),403);
     await check(await post("/manage/restore",archiveArgs,caregiver.cookie),403);
     await check(await post("/manage/restore",archiveArgs,owner.cookie),200);
     assert.deepEqual(await check(await webPost("/log/query",privateQuery,caregiver.cookie),200),beforeArchive);
@@ -423,7 +420,7 @@ test("Cloudflare Worker: OAuth and MCP caregiver lifecycle",async()=>{
     assert.doesNotMatch(privacyText,/<nav aria-label="Footer">.*Dashboard/);
 
     assert.equal((await tool(ownerApiToken,"query_events",privateQuery,api)).isError,true);
-    assert.equal((await tool(outsiderApiToken,"accept_invite",{code:pendingCode},api)).isError,true);
+    await check(await post("/manage/accept",{code:pendingCode},outsider.cookie),403);
     const activeSession=await check(await fetch("/api/auth/get-session",{headers:{cookie:owner.cookie}}),200);
     const ownerSession=activeSession.session.id;
     const privateEvent=await db.prepare("SELECT id FROM event WHERE child_id=?").bind(privateId).first();

@@ -5,7 +5,7 @@ import {policyPage} from "./policies.ts";
 import {deleteProfile,exportProfile} from "./profile-data.ts";
 import {backupPasskeys} from "./backup-passkeys.ts";
 import {enrollment} from "./enrollment.ts";
-import {profileEmail,profileEmailInput,emailAcceptInput,type ProfileEmailEnv} from "./profile-email.ts";
+import {profileEmail,profileEmailInput,type ProfileEmailEnv} from "./profile-email.ts";
 import {emailInvite,type EmailInviteEnv} from "./email-invite.ts";
 import {jwt} from "better-auth/plugins";
 import {mcp,requireMcpAuth} from "@better-auth/mcp";
@@ -13,7 +13,7 @@ import {oauthProviderAuthServerMetadata} from "@better-auth/oauth-provider";
 import {createMcpHandler,McpServer} from "@modelcontextprotocol/server";
 import {D1Dialect} from "kysely-d1";
 import {ZodError} from "zod";
-import {tracker,eventInput,editInput,mcpEventInput,photoInput,queryInput,profileInput,inviteInput,archiveInput,acceptInput,Failure} from "./store.ts";
+import {tracker,eventInput,editInput,mcpEventInput,photoInput,queryInput,profileInput,archiveInput,Failure} from "./store.ts";
 import {footer,heading,navigation,shellStyle,styleRoute,navScriptRoute,navScript} from "./shell.ts";
 import {dashboard} from "./dashboard.ts";
 import {careLog} from "./care-log.ts";
@@ -144,11 +144,8 @@ function handlerFor(env: Env,actor: string,connection: string,web:string){
       server.registerTool("attach_image",{description:"On explicit request, prepare a private browser upload link for one existing care entry. This tool never transfers or retrieves an image. The caregiver signs into Mina and chooses the optional photo there; do not claim a photo was saved until they confirm.",inputSchema:photoInput,annotations:{readOnlyHint:true,openWorldHint:false}},x=>toolResult(t.photoLink(x,web)));
       const privateProfiles=tracker(db,actor,"web");
       server.registerTool("create_profile",{description:"Only on explicit request, create a private browser-only profile under this caregiver account. Ask for a label and IANA time zone; do not guess. The app does not get access to the profile or its records. Do not retry automatically.",inputSchema:profileInput,annotations:{readOnlyHint:false,destructiveHint:false,idempotentHint:false,openWorldHint:false}},x=>toolResult(privateProfiles.create(x).then(({childId})=>({childId,visibility:"web-only",manageUrl:new URL("/manage",web).href}))));
-      server.registerTool("invite_caregiver",{description:"Prepare an owner-only invite review link using the recipient's exact Mina Account ID and profile ID (from Manage). The owner must review and generate the code in Mina. This tool sends nothing, creates no invitation, and grants no access.",inputSchema:inviteInput,annotations:{readOnlyHint:true,openWorldHint:false}},x=>toolResult(t.prepareInvite(x,web)));
       server.registerTool("invite_caregiver_by_email",{description:"Prepare an owner-only browser review for emailing a private caregiver invitation to the exact specified email address. No message is sent and no access is granted by this tool. The owner must review and click Send email invitation. Recipient must prove mailbox access while signed in.",inputSchema:profileEmailInput,annotations:{readOnlyHint:true,openWorldHint:false}},x=>toolResult(profileEmail(env,actor,web).prepare(x)));
-      server.registerTool("accept_email_invite",{description:"Accept an email caregiver invitation only when explicitly requested, using the invitation ID and verification code sent to the intended mailbox after the same Mina account requested it. Never echo the code. To request the code, open the original invitation link in Mina while signed in.",inputSchema:emailAcceptInput,annotations:{readOnlyHint:false,destructiveHint:false,idempotentHint:false,openWorldHint:false}},x=>toolResult(profileEmail(env,actor,web).accept(x).then(()=>({accepted:true,careLogUrl:new URL("/log",web).href}))));
       server.registerTool("archive_profile",{description:"Only after the owner explicitly confirms the exact profile, hide it from browser and MCP access without deleting its records. This cancels pending caregiver invitations and removes per-app MCP read permissions. Existing caregivers regain access upon restoration in Manage. Do not infer confirmation.",inputSchema:archiveInput,annotations:{readOnlyHint:false,destructiveHint:true,idempotentHint:true,openWorldHint:false}},x=>toolResult(t.archive(x).then(result=>({...result,restoreUrl:new URL("/manage#archived-profiles",web).href}))));
-      server.registerTool("accept_invite",{description:"Only on explicit request, accept a one-time caregiver invite addressed to the signed-in Mina account. Use the exact invite code; never repeat it back. This does not enable MCP record access on a private browser profile.",inputSchema:acceptInput,annotations:{readOnlyHint:false,destructiveHint:false,idempotentHint:false,openWorldHint:false}},x=>toolResult(t.accept(x).then(()=>({accepted:true,careLogUrl:new URL("/log",web).href}))));
     }
     return server;
   },{legacy:"stateless"});
@@ -169,12 +166,12 @@ const htmlOnboard='<p>Use this private invitation to set up a passkey. The profi
 const htmlBackup='<form id="backup-passkey" data-manage-panel="backup" hidden><h2>Backup passkey</h2><p>First confirm your current passkey. Then save a second passkey on a spare device or security key you can use if you lose the first. Don’t remove your original until you’ve tried the backup.</p><div><button type="submit" value="confirm">Confirm current passkey</button> <button type="submit" id="add-backup" value="add" disabled>Add backup passkey</button></div><p id="backup-status" role="status"></p></form>';
 const htmlData='<section data-manage-panel="export" hidden><h2>Export profile</h2><p>Download a ZIP with care entries and photos. Keep the file private. Choose a shorter range if an export is too large.</p><form id="profile-export"><label>Profile to export <select id="export-profile" name="childId" required></select></label><label>From (UTC, optional) <input type="date" name="from"></label><label>Through (UTC, optional) <input type="date" name="through"></label><button>Download ZIP</button><p id="export-status" role="status"></p></form></section><section class="danger" data-manage-panel="delete" hidden><h2>Permanently delete profile</h2><p>Deletes live care records, photos, and sharing. Archiving is reversible; deletion is not. Deleted data can remain in recovery history for up to 30 days.</p><form id="profile-delete"><label>Profile to delete <select id="delete-profile" name="childId" required></select></label><button type="submit" value="verify" formnovalidate>Confirm passkey for deletion</button><label>Type DELETE to confirm <input name="confirm" required pattern="DELETE" autocomplete="off"></label><button id="delete-confirm" type="submit" value="delete" disabled>Permanently delete profile</button><p id="delete-status" role="status"></p></form></section>';
 const manageActions=[
-  {label:"Profiles",items:[["new","New profile"],["invite-email","Invite caregiver by email"],["invite","Invite by account ID"],["accept-email","Accept email invitation"],["accept","Accept invite code"],["revoke","Remove caregiver"],["archive","Archived profiles"]]},
+  {label:"Profiles",items:[["new","New profile"],["invite-email","Invite caregiver by email"],["revoke","Remove caregiver"],["archive","Archived profiles"]]},
   {label:"Account",items:[["enrollment","Invite someone to Mina"],["backup","Backup passkey"]]},
   {label:"Data",items:[["export","Export profile"],["delete","Permanently delete profile"]]},
 ] as const;
-const htmlMenu='<details class="manage-actions" id="manage-actions"><summary>Actions <span aria-hidden="true">▾</span></summary><div class="action-popover"><div class="action-groups">'+manageActions.map(group=>'<div class="action-group"><p>'+group.label+'</p>'+group.items.map(([id,label])=>'<button type="button" data-manage-action="'+id+'"'+(["invite-email","invite","revoke","archive","export","delete"].includes(id)?' disabled':'')+'>'+label+'</button>').join("")+'</div>').join("")+'</div></div></details>';
-const htmlManage='<div id="state" class="manage-summary"><section class="manage-profiles"><div class="profile-list-heading"><h2>Your profiles</h2><span id="profile-count"></span></div><p id="profiles-empty">Loading profiles…</p><ul id="manage-profile-list" class="manage-profile-list" aria-label="Your profiles"></ul></section><section class="manage-account"><h2>Your account</h2><p class="meta-label">Account ID</p><div class="account-id-row"><code id="account-id">Loading…</code><button class="quiet-button" id="copy-account" type="button" disabled>Copy ID</button></div><p class="account-help">Share this ID with a profile owner to receive a caregiver invitation.</p></section><p id="copy-status" role="status"></p></div><section class="manage-security"><h2>Account &amp; security</h2><div class="security-shortcuts"><button type="button" data-manage-shortcut="backup">Backup passkey <span aria-hidden="true">›</span></button><button type="button" data-manage-shortcut="enrollment">Private account invite <span aria-hidden="true">›</span></button></div></section><p class="manage-hint" id="manage-hint" hidden>Choose an action to manage your profiles, account, or data.</p><dialog id="manage-dialog" class="manage-dialog" aria-labelledby="manage-dialog-title"><button type="button" id="close-manage-dialog" class="dialog-close" aria-label="Close dialog">×</button><div class="settings-grid manage-panels"><form id="enrollment" data-manage-panel="enrollment" hidden><h2>Invite someone to Mina</h2><p>Creates an account only. Profile access is a separate invitation.</p><button>Create private account link</button></form><form id="child" data-manage-panel="new" hidden><h2>New profile</h2><label>Profile label <input name="label" required maxlength="60"></label><br><label>Time zone <input name="timezone" value="America/Los_Angeles" required></label><br><button>Create profile</button></form><form id="invite-email" data-manage-panel="invite-email" hidden><h2>Invite caregiver by email</h2><p>We send a private invitation. The recipient must sign in and verify their email before joining. No care records are included in the message.</p><p id="email-invite-review" hidden>Review the profile and recipient before sending. Nothing has been sent.</p><label>Profile <select name="childId" required><option value="">Choose a profile</option></select></label><label>Caregiver email <input name="email" type="email" maxlength="254" autocomplete="email" required></label><button type="submit" value="send">Send email invitation</button><button type="submit" value="cancel" class="quiet-button">Cancel pending email invites for this address</button></form><form id="accept-email" data-manage-panel="accept-email" hidden><h2>Accept email invitation</h2><p>Request a verification code sent to the invited mailbox. Enter the code here while signed in to the same Mina account.</p><label>Invitation ID <input name="inviteId" required autocomplete="off"></label><button type="submit" value="request" formnovalidate>Send verification code</button><label>Verification code <input name="code" required autocomplete="one-time-code" maxlength="12" pattern="[a-fA-F0-9]{12}"></label><button type="submit" value="accept">Accept email invitation</button></form><form id="invite" data-manage-panel="invite" hidden><h2>Invite by account ID</h2><p id="invite-review" hidden>Review the profile ID and recipient Account ID below before generating a private code. Nothing has been sent.</p><label>Profile <select name="childId" required><option value="">Choose a profile</option></select></label><br><label>Caregiver account ID <input name="accountId" required></label><br><button>Generate private invite code</button></form><form id="accept" data-manage-panel="accept" hidden><h2>Accept invite</h2><label>Invite code <input name="code" required></label><br><button>Accept</button></form><section id="archived-profiles" data-manage-panel="archive" hidden><h2>Archived profiles</h2><form id="restore"><label>Archived profile <select id="archived-choice" name="childId" required></select></label><p>Restoring brings back access for existing caregivers. Private profiles must grant app access again separately.</p><label><input type="checkbox" name="confirmed" required> Restore access to this profile</label><br><button>Restore profile</button></form></section><form id="revoke" data-manage-panel="revoke" hidden><h2>Remove caregiver</h2><label>Profile <select name="childId" required><option value="">Choose a profile</option></select></label><br><label>Caregiver account ID <input name="accountId" required></label><br><button>Revoke access</button></form>'+htmlBackup+htmlData+'</div><div id="manage-dialog-status"></div></dialog>';
+const htmlMenu='<details class="manage-actions" id="manage-actions"><summary>Actions <span aria-hidden="true">▾</span></summary><div class="action-popover"><div class="action-groups">'+manageActions.map(group=>'<div class="action-group"><p>'+group.label+'</p>'+group.items.map(([id,label])=>'<button type="button" data-manage-action="'+id+'"'+(["invite-email","revoke","archive","export","delete"].includes(id)?' disabled':'')+'>'+label+'</button>').join("")+'</div>').join("")+'</div></div></details>';
+const htmlManage='<div id="state" class="manage-summary"><section class="manage-profiles"><div class="profile-list-heading"><h2>Your profiles</h2><span id="profile-count"></span></div><p id="profiles-empty">Loading profiles…</p><ul id="manage-profile-list" class="manage-profile-list" aria-label="Your profiles"></ul></section><section class="manage-account"><h2>Your account</h2><p class="meta-label">Account ID</p><div class="account-id-row"><code id="account-id">Loading…</code><button class="quiet-button" id="copy-account" type="button" disabled>Copy ID</button></div><p class="account-help">Share this ID with a profile owner to receive a caregiver invitation.</p></section><p id="copy-status" role="status"></p></div><section class="manage-security"><h2>Account &amp; security</h2><div class="security-shortcuts"><button type="button" data-manage-shortcut="backup">Backup passkey <span aria-hidden="true">›</span></button><button type="button" data-manage-shortcut="enrollment">Private account invite <span aria-hidden="true">›</span></button></div></section><p class="manage-hint" id="manage-hint" hidden>Choose an action to manage your profiles, account, or data.</p><dialog id="manage-dialog" class="manage-dialog" aria-labelledby="manage-dialog-title"><button type="button" id="close-manage-dialog" class="dialog-close" aria-label="Close dialog">×</button><div class="settings-grid manage-panels"><form id="enrollment" data-manage-panel="enrollment" hidden><h2>Invite someone to Mina</h2><p>Creates an account only. Profile access is a separate invitation.</p><button>Create private account link</button></form><form id="child" data-manage-panel="new" hidden><h2>New profile</h2><label>Profile label <input name="label" required maxlength="60"></label><br><label>Time zone <input name="timezone" value="America/Los_Angeles" required></label><br><button>Create profile</button></form><form id="invite-email" data-manage-panel="invite-email" hidden><h2>Invite caregiver by email</h2><p>We send a private invitation. The recipient must sign in and verify their email before joining. No care records are included in the message.</p><p id="email-invite-review" hidden>Review the profile and recipient before sending. Nothing has been sent.</p><label>Profile <select name="childId" required><option value="">Choose a profile</option></select></label><label>Caregiver email <input name="email" type="email" maxlength="254" autocomplete="email" required></label><button type="submit" value="send">Send email invitation</button><button type="submit" value="cancel" class="quiet-button">Cancel pending email invites for this address</button></form><section id="archived-profiles" data-manage-panel="archive" hidden><h2>Archived profiles</h2><form id="restore"><label>Archived profile <select id="archived-choice" name="childId" required></select></label><p>Restoring brings back access for existing caregivers. Private profiles must grant app access again separately.</p><label><input type="checkbox" name="confirmed" required> Restore access to this profile</label><br><button>Restore profile</button></form></section><form id="revoke" data-manage-panel="revoke" hidden><h2>Remove caregiver</h2><label>Profile <select name="childId" required><option value="">Choose a profile</option></select></label><br><label>Caregiver account ID <input name="accountId" required></label><br><button>Revoke access</button></form>'+htmlBackup+htmlData+'</div><div id="manage-dialog-status"></div></dialog>';
 const ui=`
 const status=document.querySelector("#status");
 const call=async(path,data)=>{const r=await fetch(path,data===undefined?{}:{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(data)});const b=await r.json();if(!r.ok)throw Error(b.error||b.message||"Request failed");return b;};
@@ -187,7 +184,6 @@ function showManageAction(next,clear=false,trigger=null){
   if(previous&&previous!==next){
     const prior=panels.find(p=>p.dataset.managePanel===previous),form=prior?.matches("form")?prior:prior?.querySelector("form");
     form?.reset();
-    if(previous==="invite")document.getElementById("invite-review").hidden=true;
     if(previous==="invite-email")document.getElementById("email-invite-review").hidden=true;
     if(previous==="delete"){
       deletionVerifiedFor=null;document.querySelector("#delete-confirm").disabled=true;document.querySelector('#profile-delete input[name=confirm]').value="";
@@ -220,7 +216,7 @@ async function copyID(code){const copyStatus=document.getElementById("copy-statu
 function displayProfiles(b){
   const account=document.getElementById("account-id"),list=document.getElementById("manage-profile-list"),empty=document.getElementById("profiles-empty");
   account.textContent=b.accountId;document.getElementById("copy-account").disabled=false;document.getElementById("profile-count").textContent=b.children.length+(b.children.length===1?" profile":" profiles");
-  empty.hidden=!!b.children.length;empty.textContent="No active profiles yet. Create a profile or accept a caregiver invitation from Actions.";
+  empty.hidden=!!b.children.length;empty.textContent="No active profiles yet. Create a profile, or open a caregiver invitation email.";
   list.replaceChildren(...b.children.map(profile=>{
     const row=document.createElement("li"),main=document.createElement("div"),info=document.createElement("div"),idGroup=document.createElement("div"),title=document.createElement("div");main.className="profile-row-main";info.className="profile-info";idGroup.className="profile-id-group";title.className="profile-row-title";
     title.append(textNode("strong",profile.label),textNode("span",profile.role==="owner"?"Owner":"Caregiver","role-badge"+(profile.role==="owner"?" owner":"")));
@@ -231,15 +227,14 @@ function displayProfiles(b){
 }
 menu&&document.getElementById("copy-account").addEventListener("click",()=>copyID(document.getElementById("account-id")));
 function setProfileChoices(select,profiles,labels=true){const current=select.value;select.replaceChildren(new Option("Choose a profile",""),...profiles.map(p=>new Option(p.label+(labels&&p.archivedAt?" (archived)":""),p.id)));if(profiles.some(p=>p.id===current))select.value=current;}
-function clearInviteDraft(){for(const id of ["invite","invite-email"])document.getElementById(id).reset();document.getElementById("invite-review").hidden=true;document.getElementById("email-invite-review").hidden=true;if(action==="invite"||action==="invite-email")showManageAction(null);}
+function clearInviteDraft(){document.getElementById("invite-email").reset();document.getElementById("email-invite-review").hidden=true;if(action==="invite-email")showManageAction(null);}
 function applyInviteDraft(){
   if(!pendingInvite||ownedProfiles===null)return;
-  const {child,account,email}=pendingInvite;pendingInvite=null;
+  const {child,email}=pendingInvite;pendingInvite=null;
   if(!ownedProfiles.some(p=>p.id===child)){clearInviteDraft();status.textContent="This invitation review is for a profile you do not own or that is no longer active.";return;}
-  const target=email?"invite-email":"invite",form=document.getElementById(target);showManageAction(target,true);form.elements.childId.value=child;
-  if(email){form.elements.email.value=email;document.getElementById("email-invite-review").hidden=false;}else{form.elements.accountId.value=account;document.getElementById("invite-review").hidden=false;}
+  const form=document.getElementById("invite-email");showManageAction("invite-email",true);form.elements.childId.value=child;form.elements.email.value=email;document.getElementById("email-invite-review").hidden=false;
 }
-const refresh=async()=>{const el=document.querySelector("#state");if(el){const b=await call("/manage/me"),owners=b.children.filter(c=>c.role==="owner"),allOwned=[...owners,...b.archivedProfiles];ownedProfiles=owners;fillDataProfiles(allOwned);for(const id of ["invite","invite-email","revoke"])setProfileChoices(document.getElementById(id).elements.childId,owners);const select=document.querySelector("#archived-choice");setProfileChoices(select,b.archivedProfiles,false);if(b.archivedProfiles.length===1&&!select.value)select.value=b.archivedProfiles[0].id;const enabled={"invite-email":!!owners.length,invite:!!owners.length,revoke:!!owners.length,archive:!!b.archivedProfiles.length,export:!!allOwned.length,delete:!!allOwned.length};for(const [key,value] of Object.entries(enabled))menu.querySelector('[data-manage-action="'+key+'"]').disabled=!value;if(action&&enabled[action]===false)showManageAction(null);if(!action)archiveLink();displayProfiles(b);applyInviteDraft();}};
+const refresh=async()=>{const el=document.querySelector("#state");if(el){const b=await call("/manage/me"),owners=b.children.filter(c=>c.role==="owner"),allOwned=[...owners,...b.archivedProfiles];ownedProfiles=owners;fillDataProfiles(allOwned);for(const id of ["invite-email","revoke"])setProfileChoices(document.getElementById(id).elements.childId,owners);const select=document.querySelector("#archived-choice");setProfileChoices(select,b.archivedProfiles,false);if(b.archivedProfiles.length===1&&!select.value)select.value=b.archivedProfiles[0].id;const enabled={"invite-email":!!owners.length,revoke:!!owners.length,archive:!!b.archivedProfiles.length,export:!!allOwned.length,delete:!!allOwned.length};for(const [key,value] of Object.entries(enabled))menu.querySelector('[data-manage-action="'+key+'"]').disabled=!value;if(action&&enabled[action]===false)showManageAction(null);if(!action)archiveLink();displayProfiles(b);applyInviteDraft();}};
 const bind=(id,fn)=>document.getElementById(id)?.addEventListener("submit",async e=>{e.preventDefault();try{await fn(Object.fromEntries(new FormData(e.target)),e.submitter);await refresh();}catch(err){status.textContent=err.message;}});
 let deletionVerifiedFor=null;
 const fillDataProfiles=profiles=>{
@@ -250,7 +245,8 @@ document.querySelector("#delete-profile")?.addEventListener("change",()=>{
   deletionVerifiedFor=null;document.querySelector("#delete-confirm").disabled=true;document.querySelector('#profile-delete input[name=confirm]').value="";
 });
 const requestedManage=location.pathname==="/sign-in"&&location.search==="?next=manage";
-const oauth_query=requestedManage?"":location.search.slice(1);
+const requestedInvite=location.pathname==="/sign-in"&&location.search==="?next=invite";
+const oauth_query=requestedManage||requestedInvite?"":location.search.slice(1);
 const signInReturn=(()=>{
   if(location.pathname!=="/sign-in"||oauth_query)return "/manage";
   if(location.hash==="#dashboard")return "/dashboard";
@@ -259,7 +255,8 @@ const signInReturn=(()=>{
   const p=new URLSearchParams(location.hash.slice(1));
   const event=p.get("photoEvent");
   if(event&&/^[a-f0-9-]{36}$/i.test(event))return "/log/attach/"+event;
-  if((p.has("inviteProfile")&&(p.has("inviteAccount")||p.has("inviteEmail")))||p.has("emailInvite"))return "/manage"+location.hash;
+  if(requestedInvite||p.has("emailInvite"))return "/invite"+location.hash;
+  if(p.has("inviteProfile")&&p.has("inviteEmail"))return "/manage"+location.hash;
   if(requestedManage)return "/manage";
   return location.origin===document.querySelector("main")?.dataset.inviteOrigin?"/dashboard":"/manage";
 })();
@@ -272,6 +269,7 @@ const compatibilityLink=document.querySelector("#compatibility-link");
 if(original&&compatibilityLink){
   const url=new URL(location.pathname==="/onboard"?"/onboard":"/sign-in",original);
   if(/^[a-f0-9]{64}$/.test(inviteCode))url.hash=inviteCode;
+  if(requestedInvite){url.search="?next=invite";url.hash=location.hash;}
   compatibilityLink.href=url.href;
 }
 const checkRelatedOrigin=async ()=>{
@@ -387,26 +385,36 @@ bind("setup",async d=>{await call("/signup",d);location.assign("/manage");});
 bind("consent",async (_,button)=>{const b=await call("/api/auth/oauth2/consent",{accept:["yes","hour"].includes(button.value),...(button.value==="hour"?{scope:"mcp:access"}:{}),oauth_query});if(!b.url)throw Error("No authorization redirect");location.assign(b.url);});
 bind("child",async d=>{await call("/manage/children",d);status.textContent="Profile created";});
 bind("invite-email",async (d,button)=>{button.disabled=true;try{if(button.value==="cancel"){const b=await call("/manage/email-invites/cancel",d);status.textContent=b.canceled?"Pending email invitations canceled.":"No pending invitations to cancel.";}else{await call("/manage/email-invites/send",d);status.textContent="Invitation sent. The recipient must verify their mailbox before joining.";}}finally{button.disabled=false;}});
-bind("accept-email",async ({inviteId,code},button)=>{button.disabled=true;try{if(button.value==="request"){await call("/manage/email-invites/request-code",{inviteId});status.textContent="Verification code sent to the invited email address.";}else{await call("/manage/email-invites/accept",{inviteId,code});document.getElementById("accept-email").reset();status.textContent="Caregiver invitation accepted.";}}finally{button.disabled=false;}});
-bind("invite",async ({childId,...d})=>{const b=await call("/manage/children/"+encodeURIComponent(childId)+"/invite",d);status.textContent="Share this code privately: "+b.code;});
-bind("accept",async d=>{await call("/manage/accept",d);status.textContent="Invite accepted";});
 bind("restore",async ({childId,confirmed})=>{await call("/manage/restore",{childId,confirmed:confirmed==="on"});status.textContent="Profile restored";});
 bind("revoke",async ({childId,...d})=>{await call("/manage/children/"+encodeURIComponent(childId)+"/revoke",d);status.textContent="Access revoked";});
 function showInviteReview(){
   if(!menu)return;
   const draft=new URLSearchParams(location.hash.slice(1));
-  const emailInvite=draft.get("emailInvite");
-  if(emailInvite){history.replaceState(null,"",location.pathname+location.search);if(!/^[a-f0-9-]{36}$/i.test(emailInvite)){status.textContent="Invalid email invitation link.";return;}showManageAction("accept-email",true);document.getElementById("accept-email").elements.inviteId.value=emailInvite;return;}
-  if(!draft.has("inviteProfile")||(!draft.has("inviteAccount")&&!draft.has("inviteEmail")))return;
+  if(draft.has("emailInvite")){location.replace("/invite"+location.hash);return;}
+  if(!draft.has("inviteProfile"))return;
   history.replaceState(null,"",location.pathname+location.search);
-  const child=draft.get("inviteProfile"),account=draft.get("inviteAccount"),email=draft.get("inviteEmail");
-  if(!/^[a-f0-9-]{36}$/i.test(child)||!!account===!!email||(account&&account.length>128)||(email&&email.length>254)){pendingInvite=null;clearInviteDraft();status.textContent="Invalid invitation review link.";return;}
-  pendingInvite={child,account,email};applyInviteDraft();
+  const child=draft.get("inviteProfile"),email=draft.get("inviteEmail");
+  if(!/^[a-f0-9-]{36}$/i.test(child)||!email||email.length>254){pendingInvite=null;clearInviteDraft();status.textContent="Invite caregivers by email from Actions.";return;}
+  pendingInvite={child,email};applyInviteDraft();
 }
-document.querySelector("#invite")?.addEventListener("input",()=>{document.querySelector("#invite-review").hidden=true;});
 document.querySelector("#invite-email")?.addEventListener("input",()=>{document.querySelector("#email-invite-review").hidden=true;});
 showInviteReview();
 addEventListener("hashchange",()=>{showInviteReview();archiveLink();});
+// No GET or visual preview grants access or sends mail. The mailbox proof is
+// transported in the URL fragment and bound by the server to this account.
+const invitationPage=document.getElementById("email-invitation-page");
+if(invitationPage){
+  let inviteId=null,code=null;
+  const request=document.getElementById("send-acceptance-link"),accept=document.getElementById("confirm-email-accept"),intro=document.getElementById("invitation-intro"),dashboard=document.getElementById("invitation-dashboard");
+  const readLink=()=>{const p=new URLSearchParams(location.hash.slice(1));inviteId=p.get("emailInvite");code=p.get("verify");history.replaceState(null,"",location.pathname);request.hidden=accept.hidden=dashboard.hidden=true;request.disabled=accept.disabled=false;status.textContent="";
+    if(!inviteId||!/^[a-f0-9-]{36}$/i.test(inviteId)||(code&&!/^[a-f0-9]{12}$/i.test(code))){intro.textContent="Open a valid caregiver invitation link from your email.";}
+    else if(code){intro.textContent="Confirm that you want to join the profile using your currently signed-in Mina account.";accept.hidden=false;}
+    else{intro.textContent="Send a secure acceptance link to the original invited email address. No records are shared until you confirm from that link.";request.hidden=false;}
+  };
+  readLink();addEventListener("hashchange",readLink);
+  request.addEventListener("click",async()=>{const target=inviteId;request.disabled=true;try{await call("/manage/email-invites/request-code",{inviteId:target});if(inviteId!==target||code)return;request.hidden=true;intro.textContent="Check the invited mailbox and open the secure acceptance link. It expires in 10 minutes.";}catch(e){if(inviteId===target&&!code){status.textContent=e.message;request.disabled=false;}}});
+  accept.addEventListener("click",async()=>{const target=inviteId,proof=code;accept.disabled=true;try{await call("/manage/email-invites/accept",{inviteId:target,code:proof});if(inviteId!==target||code!==proof)return;accept.hidden=true;intro.textContent="Invitation accepted. You can now open the shared care log.";dashboard.hidden=false;}catch(e){if(inviteId===target&&code===proof){status.textContent=e.message;accept.disabled=false;}}});
+}
 refresh().catch(e=>{status.textContent=e.message;});
 `;
 export default {async fetch(request: Request,env: Env){
@@ -446,7 +454,7 @@ export default {async fetch(request: Request,env: Env){
         return new Response('<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Wilhelmina</title><link rel="stylesheet" href="'+styleRoute+'"><body>'+navigation(undefined,web)+'<main class="account-page">'+heading("Private care, together","WILHELMINA","A shared care log for family and caregivers.")+'<section class="panel"><p><a href="'+web+'/dashboard">Open the dashboard</a> · <a href="'+web+'/log">Open the care log</a></p><p>MCP endpoint: <code>'+primary+'</code></p></section></main>'+footer(false,web)+'</body></html>',{headers:pageHeaders});
       }
       if(url.origin!==web){
-        if(request.method==="GET"&&(path==="/sign-in"||path==="/manage")){
+        if(request.method==="GET"&&(path==="/sign-in"||path==="/manage"||path==="/invite")){
           return new Response(null,{status:302,headers:{"Cache-Control":"no-store",Location:web+path}});
         }
         return json({error:"Not found"},404);
@@ -513,6 +521,11 @@ export default {async fetch(request: Request,env: Env){
       if(path==="/consent"){
         const renewable=url.searchParams.get("scope")?.split(" ").includes("offline_access");
         return page("Connect an MCP client",'<p>Allow the client that started this request to use Mina tools. Private profiles stay private until you grant read access separately. Only allow a connection you just initiated.</p>'+(renewable?'<p>Stay connected lets this app renew access without another passkey prompt, using rotating credentials valid for up to 30 days each. Your caregiver permissions still apply.</p>':'')+'<form id="consent">'+(renewable?'<button value="yes">Allow and stay connected</button><button value="hour">Allow for one hour</button>':'<button value="yes">Allow</button>')+'<button value="no">Deny</button></form>');
+      }
+      if(path==="/invite"){
+        const session=await auth().api.getSession({headers:request.headers});
+        if(!session)return new Response(null,{status:302,headers:{"Cache-Control":"no-store",Location:"/sign-in?next=invite"}});
+        return page("Caregiver invitation",'<section id="email-invitation-page"><p id="invitation-intro">Checking your invitation link…</p><button type="button" id="send-acceptance-link" hidden>Send secure acceptance link</button><button type="button" id="confirm-email-accept" hidden>Accept invitation</button><p><a id="invitation-dashboard" href="/dashboard" hidden>Open dashboard</a></p></section>');
       }
       if(path==="/manage"){
         const session=await auth().api.getSession({headers:request.headers});

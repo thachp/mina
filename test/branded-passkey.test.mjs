@@ -121,10 +121,9 @@ test("Branded browser onboarding keeps the same passkey at the original issuer",
     assert.ok(await page.getByRole("dialog",{name:"Invite caregiver by email"}).isVisible());
     await page.locator('#invite-email select[name=childId]').selectOption(expectedProfile);
     await page.getByLabel("Caregiver email").fill("synthetic@example.test");
-    await action("Invite by account ID");
-    assert.equal(await page.locator('#invite select[name=childId]').inputValue(),"");
-    await page.locator('#invite select[name=childId]').selectOption({label:"Synthetic branded profile"});
-    assert.equal(await page.locator("#invite select[name=childId]").inputValue(),expectedProfile);
+    assert.equal(await page.locator('#invite').count(),0);
+    assert.equal(await page.locator('#accept').count(),0);
+    assert.equal(await page.locator('#accept-email').count(),0);
     await action("Invite someone to Mina");
     assert.equal(await page.locator("[data-manage-panel]:visible").count(),1);
     await page.getByRole("button",{name:"Create private account link"}).click();
@@ -136,14 +135,10 @@ test("Branded browser onboarding keeps the same passkey at the original issuer",
     await page.getByRole("dialog",{name:"Invite caregiver by email"}).waitFor({timeout:3500});
     assert.equal(await page.locator("#invite-email input[name=email]").inputValue(),"synthetic@example.test");
     assert.equal(await page.locator("#invite-email select[name=childId]").inputValue(),expectedProfile);
-    await page.goto(branded+"/manage#inviteProfile="+expectedProfile+"&inviteAccount=synthetic-caregiver");
-    await page.locator("#invite-review").waitFor({timeout:3500});
-    assert.equal(await page.locator("#invite input[name=accountId]").inputValue(),"synthetic-caregiver");
-    assert.equal(await page.locator("#invite select[name=childId]").inputValue(),expectedProfile);
     assert.equal(new URL(page.url()).hash,"");
-    await page.goto(branded+"/manage#inviteProfile=1f63bbdd-c4fa-4ef4-8e43-49379c33cc89&inviteAccount=synthetic-caregiver");
+    await page.goto(branded+"/manage#inviteProfile=1f63bbdd-c4fa-4ef4-8e43-49379c33cc89&inviteEmail=synthetic%40example.test");
     await page.getByText("This invitation review is for a profile you do not own",{exact:false}).waitFor({timeout:3500});
-    assert.equal(await page.locator("#invite").isVisible(),false);
+    assert.equal(await page.locator("#invite-email").isVisible(),false);
     await page.goto(branded+"/log");
     await page.getByRole("heading",{name:"Care log",exact:true}).waitFor({timeout:3500});
     await page.getByText("MCP access is currently enabled.",{exact:false}).waitFor({timeout:3500});
@@ -300,20 +295,26 @@ test("Branded browser onboarding keeps the same passkey at the original issuer",
     await page.waitForURL(branded+"/sign-in",{timeout:4000});
 
     const syntheticEmailInvite="1f63bbdd-c4fa-4ef4-8e43-49379c33cc90";
-    await page.goto(branded+"/manage#emailInvite="+syntheticEmailInvite);
+    await page.goto(branded+"/invite#emailInvite="+syntheticEmailInvite);
     await page.waitForURL(u=>u.pathname==="/sign-in");
     await page.getByRole("button",{name:"Sign in with a passkey"}).click();
-    await page.getByRole("dialog",{name:"Accept email invitation"}).waitFor({timeout:5000});
-    assert.equal(await page.locator("#accept-email input[name=inviteId]").inputValue(),syntheticEmailInvite);
-    await page.getByRole("button",{name:"Close dialog"}).click();
+    await page.waitForURL(branded+"/invite",{timeout:5000});
+    await page.getByRole("button",{name:"Send secure acceptance link"}).waitFor({timeout:5000});
+    assert.equal(await page.getByRole("button",{name:"Accept invitation",exact:true}).count(),0);
+    await page.goto(branded+"/invite#emailInvite="+syntheticEmailInvite+"&verify=123456abcdef");
+    // Reusing the same tab must show the confirmation without accepting or sending.
+    await page.getByRole("button",{name:"Accept invitation",exact:true}).waitFor({timeout:5000});
+    assert.equal(await page.getByRole("button",{name:"Send secure acceptance link"}).count(),0);
+    assert.equal((await db.prepare("SELECT COUNT(*) n FROM profile_email_invite").first()).n,0);
+    assert.equal((await db.prepare("SELECT COUNT(*) n FROM profile_email_attempt").first()).n,0);
     await page.goto(branded+"/log");
     await page.locator("#account-menu summary").click();
     await page.getByRole("button",{name:"Sign out"}).click();
     await page.waitForURL(branded+"/sign-in",{timeout:4000});
-    await page.goto(branded+"/manage#inviteProfile="+expectedProfile+"&inviteAccount=synthetic-caregiver");
+    await page.goto(branded+"/manage#inviteProfile="+expectedProfile+"&inviteEmail=synthetic%40example.test");
     await page.waitForURL(u=>u.pathname==="/sign-in");
     await page.getByRole("button",{name:"Sign in with a passkey"}).click();
-    await page.locator("#invite-review").waitFor({timeout:5000});
+    await page.locator("#email-invite-review").waitFor({timeout:5000});
 
     await page.goto(canonical+"/sign-in");
     await page.getByRole("button",{name:"Sign in with a passkey"}).click();

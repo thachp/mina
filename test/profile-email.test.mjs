@@ -18,10 +18,10 @@ test("email profile invitation verifies the intended mailbox while signed in, is
     const origin="https://wilhelmina.dev",o=profileEmail(env,owner,origin),r=profileEmail(env,recipient,origin),x=profileEmail(env,outsider,origin);
     const target="caregiver@example.test",form={childId,email:target};
     const link=()=>messages.at(-1).text.match(/emailInvite=([a-f0-9-]{36})/)?.[1];
-    const code=()=>messages.at(-1).text.match(/\n\n([a-f0-9]{12})\n\n/)?.[1];
+    const code=()=>messages.at(-1).text.match(/verify=([a-f0-9]{12})/)?.[1];
     await assert.rejects(x.send(form),/unavailable/);
     const prepared=await o.prepare(form);assert.equal(messages.length,0);assert.match(new URL(prepared.reviewUrl).hash,/inviteEmail=/);
-    assert.equal((await o.send(form)).sent,true);const inviteId=link();assert.ok(inviteId);
+    assert.equal((await o.send(form)).sent,true);const inviteId=link();assert.ok(inviteId);assert.match(messages.at(-1).text,/wilhelmina\.dev\/invite#emailInvite=/);
     assert.equal(messages.at(-1).to,target);assert.doesNotMatch(messages.at(-1).text,/Synthetic private profile/);
     const stored=await DB.prepare("SELECT recipient_cipher,recipient_hash FROM profile_email_invite").first();assert.ok(stored.recipient_cipher);assert.doesNotMatch(stored.recipient_cipher,/@|example/);assert.doesNotMatch(stored.recipient_hash,/@|example/);
     assert.deepEqual(await tracker(DB,recipient).list(),[]);
