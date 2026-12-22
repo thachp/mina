@@ -66,6 +66,7 @@ test("Branded browser onboarding keeps the same passkey at the original issuer",
       "--ignore-certificate-errors-spki-list="+spki
     ]});
     const context=await browser.newContext();
+    await context.addInitScript(()=>Object.defineProperty(navigator,"clipboard",{value:{writeText:async text=>{window.__testCopied=text;}}}));
     const page=await context.newPage();
     const cdp=await context.newCDPSession(page);
     await cdp.send("WebAuthn.enable");
@@ -73,8 +74,10 @@ test("Branded browser onboarding keeps the same passkey at the original issuer",
     await page.goto(branded+"/onboard#"+code);
     await page.getByRole("button",{name:"Create passkey"}).click();
     await page.waitForURL(branded+"/manage",{timeout:12_000}).catch(async e=>{throw Error(await page.locator("#status").textContent()||e.message);});
-    await page.waitForFunction(()=>document.querySelector("#state").textContent.includes("Your account ID:"));
-    const account=(await page.locator("#state").textContent()).split("\n")[0];
+    await page.waitForFunction(()=>document.querySelector("#account-id").textContent!=="Loading…");
+    const account=await page.locator("#account-id").textContent();
+    await page.locator("#copy-account").click();
+    assert.equal(await page.evaluate(()=>window.__testCopied),account);
     assert.ok(relatedRequests>0,"Expected browser validation of the relying party's related-origin document");
 
     async function action(name,target=page){
@@ -92,6 +95,16 @@ test("Branded browser onboarding keeps the same passkey at the original issuer",
     await page.getByLabel("Profile label").fill("Synthetic branded profile");
     await page.getByRole("button",{name:"Create profile"}).click();
     await page.getByText("Profile created",{exact:true}).waitFor({timeout:3000});
+    await page.getByRole("list",{name:"Your profiles"}).getByText("Synthetic branded profile",{exact:true}).waitFor({timeout:3000});
+    const expectedProfile=await page.locator(".profile-id").textContent();
+    assert.match(expectedProfile,/^[a-f0-9-]{36}$/i);
+    await page.getByRole("button",{name:"Copy profile ID for Synthetic branded profile"}).click();
+    assert.equal(await page.evaluate(()=>window.__testCopied),expectedProfile);
+    assert.equal(await page.locator(".role-badge").textContent(),"Owner");
+    await action("Invite caregiver");
+    assert.equal(await page.locator('#invite select[name=childId]').inputValue(),"");
+    await page.locator('#invite select[name=childId]').selectOption({label:"Synthetic branded profile"});
+    assert.equal(await page.locator("#invite select[name=childId]").inputValue(),expectedProfile);
     await action("Invite someone to Mina");
     assert.equal(await page.locator("[data-manage-panel]:visible").count(),1);
     await page.getByRole("button",{name:"Create private account link"}).click();
@@ -99,10 +112,14 @@ test("Branded browser onboarding keeps the same passkey at the original issuer",
     assert.equal(new URL(href).origin,branded);
     assert.match(new URL(href).hash,/^#[a-f0-9]{64}$/);
 
-    await page.goto(branded+"/manage#inviteProfile=1f63bbdd-c4fa-4ef4-8e43-49379c33cc89&inviteAccount=synthetic-caregiver");
+    await page.goto(branded+"/manage#inviteProfile="+expectedProfile+"&inviteAccount=synthetic-caregiver");
     await page.getByText("Nothing has been sent.",{exact:false}).waitFor({timeout:3500});
     assert.equal(await page.locator("#invite input[name=accountId]").inputValue(),"synthetic-caregiver");
+    assert.equal(await page.locator("#invite select[name=childId]").inputValue(),expectedProfile);
     assert.equal(new URL(page.url()).hash,"");
+    await page.goto(branded+"/manage#inviteProfile=1f63bbdd-c4fa-4ef4-8e43-49379c33cc89&inviteAccount=synthetic-caregiver");
+    await page.getByText("This invitation review is for a profile you do not own",{exact:false}).waitFor({timeout:3500});
+    assert.equal(await page.locator("#invite").isVisible(),false);
     await page.goto(branded+"/log");
     await page.getByRole("heading",{name:"Care log",exact:true}).waitFor({timeout:3500});
     await page.getByText("MCP access is currently enabled.",{exact:false}).waitFor({timeout:3500});
@@ -146,7 +163,7 @@ test("Branded browser onboarding keeps the same passkey at the original issuer",
     assert.notEqual(await page.locator("#profile").inputValue(),activeProfile);
     await page.locator("#profile").selectOption(activeProfile);
     await page.getByText("Weight: 3.2 kg",{exact:true}).waitFor({timeout:3500});
-    const actorId=account.split(": ")[1],fixtureNow=Date.now();
+    const actorId=account,fixtureNow=Date.now();
     const seed=async(kind,details)=>db.prepare("INSERT INTO event(id,child_id,actor_id,kind,occurred_at,recorded_at,key,details) VALUES(?,?,?,?,?,?,?,?)")
       .bind(randomUUID(),activeProfile,actorId,kind,new Date(fixtureNow-3600_000).toISOString(),new Date(fixtureNow).toISOString(),randomUUID(),JSON.stringify(details)).run();
     await seed("diaper",{type:"both"});
@@ -249,7 +266,7 @@ test("Branded browser onboarding keeps the same passkey at the original issuer",
     await action("Sign out");
     await page.waitForURL(branded+"/sign-in",{timeout:4000});
 
-    await page.goto(branded+"/manage#inviteProfile=1f63bbdd-c4fa-4ef4-8e43-49379c33cc89&inviteAccount=synthetic-caregiver");
+    await page.goto(branded+"/manage#inviteProfile="+expectedProfile+"&inviteAccount=synthetic-caregiver");
     await page.waitForURL(u=>u.pathname==="/sign-in");
     await page.getByRole("button",{name:"Sign in with a passkey"}).click();
     await page.getByText("Nothing has been sent.",{exact:false}).waitFor({timeout:5000});
@@ -257,8 +274,8 @@ test("Branded browser onboarding keeps the same passkey at the original issuer",
     await page.goto(canonical+"/sign-in");
     await page.getByRole("button",{name:"Sign in with a passkey"}).click();
     await page.waitForURL(canonical+"/manage",{timeout:12_000}).catch(async e=>{throw Error(await page.locator("#status").textContent()||e.message);});
-    await page.waitForFunction(()=>document.querySelector("#state").textContent.includes("Your account ID:"));
-    assert.equal((await page.locator("#state").textContent()).split("\n")[0],account);
+    await page.waitForFunction(()=>document.querySelector("#account-id").textContent!=="Loading…");
+    assert.equal(await page.locator("#account-id").textContent(),account);
     await page.goto(branded+"/manage");
     assert.equal(await page.getByRole("heading",{name:"Email an account invitation"}).count(),0);
     assert.equal(await page.getByRole("button",{name:"Create private account link"}).count(),0);
@@ -288,7 +305,7 @@ test("Branded browser onboarding keeps the same passkey at the original issuer",
     await second.getByRole("button",{name:"Sign in with a passkey"}).click();
     await second.waitForURL(branded+"/manage",{timeout:5500}).catch(async e=>{throw Error(await second.locator("#status").textContent()||e.message);});
     await second.waitForFunction(()=>document.querySelector("#state").textContent.includes("Synthetic branded profile"));
-    assert.equal((await second.locator("#state").textContent()).split("\n")[0],account);
+    assert.equal(await second.locator("#account-id").textContent(),account);
     await second.locator("footer").getByRole("link",{name:"Privacy"}).click();
     await second.getByRole("heading",{name:"Privacy",exact:true}).waitFor({timeout:3500});
     assert.match(await second.locator("main").textContent(),/up to 30 days/);
