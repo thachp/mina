@@ -151,6 +151,11 @@ test("Cloudflare Worker: OAuth and MCP caregiver lifecycle",async()=>{
     assert.equal((await tool(ownerToken,"query_events",q)).isError,true);
     assert.equal((await tool(apiToken,"query_events",q,api)).isError,true);
     assert.equal((await tool(otherOwnerApiToken,"query_events",q,api)).isError,true);
+    // Take a logical care-entry checkpoint while both grants exist.
+    // This disposable D1 database never exports auth or access state.
+    const fullQuery={...q,kind:undefined};
+    const checkpoint=(await db.prepare("SELECT * FROM event WHERE child_id=? ORDER BY id").bind(childId).all()).results;
+    const expectedTimeline=await check(await webPost("/log/query",fullQuery,owner.cookie),200);
     await check(await webPost("/log/mcp-access",{...optIn,enabled:false},owner.cookie),200);
     assert.equal((await tool(ownerApiToken,"query_events",q,api)).isError,true);
     await check(await webPost("/log/query",q,owner.cookie),200);
@@ -159,5 +164,22 @@ test("Cloudflare Worker: OAuth and MCP caregiver lifecycle",async()=>{
     assert.equal((await tool(caregiverToken,"log_event",ev)).isError,true);
     await check(await webPost("/log/query",q,caregiver.cookie),403);
     await check(await webPost("/log/record",webEv,caregiver.cookie),403);
+
+    // Simulate an accidental missing care entry, not an intended deletion.
+    // Recover only its data into the current schema. No older membership,
+    // invitation, OAuth consent, session or MCP grant tables are imported.
+    await db.prepare("DELETE FROM event WHERE child_id=? AND id=?").bind(childId,written.eventId).run();
+    const afterLoss=await check(await webPost("/log/query",fullQuery,owner.cookie),200);
+    assert.ok(!afterLoss.events.some(e=>e.id===written.eventId));
+    const recovered=checkpoint.find(e=>e.id===written.eventId);
+    assert.ok(recovered);
+    const restore=()=>db.prepare("INSERT INTO event (id,child_id,actor_id,kind,occurred_at,recorded_at,key,details) VALUES (?,?,?,?,?,?,?,?) ON CONFLICT DO NOTHING")
+      .bind(recovered.id,recovered.child_id,recovered.actor_id,recovered.kind,recovered.occurred_at,recovered.recorded_at,recovered.key,recovered.details).run();
+    assert.equal((await restore()).meta.changes,1);
+    assert.equal((await restore()).meta.changes,0);
+    assert.deepEqual(await check(await webPost("/log/query",fullQuery,owner.cookie),200),expectedTimeline);
+    await check(await webPost("/log/query",fullQuery,caregiver.cookie),403);
+    assert.equal((await tool(ownerApiToken,"query_events",fullQuery,api)).isError,true);
+    assert.ok(!JSON.parse((await tool(ownerApiToken,"list_children",{},api)).content[0].text).some(c=>c.id===childId));
   } finally{await mf.dispose();}
 });
