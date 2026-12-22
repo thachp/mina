@@ -10,7 +10,7 @@ import {ZodError} from "zod";
 import {tracker,eventInput,queryInput,Failure} from "./store.ts";
 
 interface Env {
-  DB: D1Database; BASE_URL: string; BETTER_AUTH_SECRET: string; SETUP_CODE?: string; ALLOW_DCR?: string; ALLOWED_MCP_CALLBACKS?: string;
+  DB: D1Database; BASE_URL: string; BETTER_AUTH_SECRET: string; SETUP_CODE?: string; ALLOW_DCR?: string; ALLOWED_MCP_CALLBACKS?: string; MCP_PUBLIC_ORIGIN?: string;
 }
 const scope="mcp:access";
 const json=(body: unknown,status=200)=>Response.json(body,{status,headers:{"Cache-Control":"no-store"}});
@@ -18,6 +18,12 @@ const pageHeaders={"Content-Type":"text/html; charset=utf-8","Cache-Control":"no
 function originOf(env: Env){
   const url=new URL(env.BASE_URL);
   if(url.href!==url.origin+"/" || (url.protocol!=="https:" && !(url.protocol==="http:"&&["localhost","127.0.0.1"].includes(url.hostname)))) throw Error("Invalid base URL");
+  return url.origin;
+}
+function brandedOrigin(env: Env){
+  if(!env.MCP_PUBLIC_ORIGIN)return undefined;
+  const url=new URL(env.MCP_PUBLIC_ORIGIN);
+  if(url.protocol!=="https:"||url.href!==url.origin+"/"||url.port||url.username||url.password) throw Error("Invalid branded MCP origin");
   return url.origin;
 }
 function permittedCallbacks(env: Env){
@@ -30,7 +36,7 @@ function permittedCallbacks(env: Env){
   return callbacks;
 }
 export function authOptions(env: Env){
-  const origin=originOf(env), callbacks=permittedCallbacks(env);
+  const origin=originOf(env), callbacks=permittedCallbacks(env), branded=brandedOrigin(env);
   const registration=env.ALLOW_DCR==="true" && callbacks.size>0;
   if(!env.BETTER_AUTH_SECRET || env.BETTER_AUTH_SECRET.length<32) throw Error("Missing auth secret");
   return {
@@ -49,6 +55,8 @@ export function authOptions(env: Env){
       },
     }),jwt({disableSettingJwtHeader:true}),mcp({
       loginPage:"/sign-in",consentPage:"/consent",resource:origin+"/mcp",
+      resources:branded?[branded+"/mcp"]:[],
+      clientRegistrationDefaultResources:branded?[branded+"/mcp"]:[],
       scopes:["openid","offline_access",scope],
       allowDynamicClientRegistration:registration,
       allowUnauthenticatedClientRegistration:registration,
@@ -125,18 +133,29 @@ refresh().catch(e=>{status.textContent=e.message;});
 `;
 export default {async fetch(request: Request,env: Env){
   try {
-    const url=new URL(request.url), origin=originOf(env), path=url.pathname;
-    if(url.origin!==origin) return json({error:"Unknown host"},404);
-    const auth=betterAuth(authOptions(env)), resource=origin+"/mcp";
-    if(path==="/.well-known/oauth-authorization-server/api/auth") return oauthProviderAuthServerMetadata(auth)(request);
-    if(path==="/.well-known/oauth-protected-resource/mcp"){
+    const url=new URL(request.url), origin=originOf(env), branded=brandedOrigin(env), path=url.pathname;
+    if(url.origin!==origin && url.origin!==branded) return json({error:"Unknown host"},404);
+    const auth=betterAuth(authOptions(env)), resource=url.origin+"/mcp";
+    if(url.origin===origin&&path==="/.well-known/oauth-authorization-server/api/auth") return oauthProviderAuthServerMetadata(auth)(request);
+    if(path==="/.well-known/oauth-protected-resource/mcp"||path==="/.well-known/oauth-protected-resource"){
       return json({resource,authorization_servers:[origin+"/api/auth"],scopes_supported:[scope],bearer_methods_supported:["header"]});
     }
     if(path==="/mcp"){
-      if(request.headers.has("Origin")&&request.headers.get("Origin")!==origin) return json({error:"Origin denied"},403);
+      if(request.headers.has("Origin")&&request.headers.get("Origin")!==url.origin) return json({error:"Origin denied"},403);
       if(request.method!=="POST") return new Response(null,{status:405,headers:{Allow:"POST"}});
       return await requireMcpAuth(auth,(req,claims)=>typeof claims.sub==="string"
         ?handlerFor(env.DB,claims.sub).fetch(req):json({error:"Unknown account"},401),{resource,requiredScopes:[scope]})(request);
+    }
+    if(url.origin!==origin){
+      // The existing login origin remains the WebAuthn relying party and OAuth issuer.
+      // The new hostname is a distinct OAuth resource, not a token-forwarding alias.
+      if(request.method==="GET"&&path==="/"){
+        return new Response('<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Wilhelmina</title><main><h1>Wilhelmina</h1><p>Private caregiver tracker. Test data only.</p><p><a href="'+origin+'/sign-in">Sign in to Mina</a> to use your existing passkey.</p><p>MCP endpoint: <code>'+resource+'</code></p></main></html>',{headers:pageHeaders});
+      }
+      if(request.method==="GET"&&(path==="/sign-in"||path==="/manage")){
+        return new Response(null,{status:302,headers:{"Cache-Control":"no-store",Location:origin+path}});
+      }
+      return json({error:"Not found"},404);
     }
     if(path==="/api/auth/sign-up/email") return json({error:"Use account setup"},404);
     if(path==="/api/auth/passkey/generate-register-options") return json({error:"Use a private account invitation"},404);
