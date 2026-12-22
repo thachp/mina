@@ -1,4 +1,6 @@
 import {betterAuth} from "better-auth";
+import {passkey} from "@better-auth/passkey";
+import {enrollment} from "./enrollment.ts";
 import {jwt} from "better-auth/plugins";
 import {mcp,requireMcpAuth} from "@better-auth/mcp";
 import {oauthProviderAuthServerMetadata} from "@better-auth/oauth-provider";
@@ -27,7 +29,15 @@ export function authOptions(env: Env){
     disabledPaths:["/token"],
     emailAndPassword:{enabled:true,minPasswordLength:12},
     rateLimit:{enabled:true,storage:"database" as const,window:60,max:120},
-    plugins:[jwt({disableSettingJwtHeader:true}),mcp({
+    plugins:[passkey({
+      rpID:new URL(origin).hostname,rpName:"Mina",origin,
+      authenticatorSelection:{residentKey:"required",userVerification:"required"},
+      registration:{
+        requireSession:false,
+        resolveUser:({context})=>enrollment(env.DB).pending(context??""),
+        afterVerification:({context,user})=>enrollment(env.DB).redeem(context,user.id),
+      },
+    }),jwt({disableSettingJwtHeader:true}),mcp({
       loginPage:"/sign-in",consentPage:"/consent",resource:origin+"/mcp",
       scopes:["openid","offline_access",scope],
       allowDynamicClientRegistration:env.ALLOW_DCR==="true",
@@ -57,15 +67,41 @@ function handlerFor(db: D1Database,actor: string){
 }
 
 const form=(name: string,body: string)=>new Response('<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>'+name+'</title><h1>'+name+'</h1>'+body+'<p id="status" role="status"></p><script src="/ui.js" defer></script></html>',{headers:pageHeaders});
-const htmlLogin='<form id="login"><label>Email <input name="email" type="email" required></label><br><label>Password <input name="password" type="password" required minlength="12"></label><br><button>Sign in</button></form><p><a href="/setup">Set up a caregiver account</a></p>';
+const htmlLogin='<form id="login"><label>Email <input name="email" type="email" required></label><br><label>Password <input name="password" type="password" required minlength="12"></label><br><button>Sign in</button></form><form id="passkey-login"><button>Sign in with a passkey</button></form>';
 const htmlSetup='<form id="setup"><label>Name <input name="name" required></label><br><label>Email <input name="email" type="email" required></label><br><label>Password <input name="password" type="password" required minlength="12"></label><br><label>Setup code <input name="setupCode" type="password" required></label><br><button>Create account</button></form>';
-const htmlManage='<p>Share your Account ID with the profile owner so they can invite you.</p><pre id="state"></pre><form id="child"><h2>New profile</h2><label>Profile label <input name="label" required maxlength="60"></label><br><label>Time zone <input name="timezone" value="America/Los_Angeles" required></label><br><button>Create profile</button></form><form id="invite"><h2>Invite caregiver</h2><label>Profile ID <input name="childId" required></label><br><label>Caregiver account ID <input name="accountId" required></label><br><button>Generate private invite code</button></form><form id="accept"><h2>Accept invite</h2><label>Invite code <input name="code" required></label><br><button>Accept</button></form><form id="revoke"><h2>Remove caregiver</h2><label>Profile ID <input name="childId" required></label><br><label>Caregiver account ID <input name="accountId" required></label><br><button>Revoke access</button></form>';
+const htmlOnboard='<p>Use this private invitation to set up a passkey. The profile owner will confirm sharing separately.</p><form id="onboard"><button>Create passkey</button></form>';
+const htmlManage='<p>Share your Account ID with the profile owner so they can invite you.</p><pre id="state"></pre><form id="enrollment"><button>Create private account link</button></form><form id="child"><h2>New profile</h2><label>Profile label <input name="label" required maxlength="60"></label><br><label>Time zone <input name="timezone" value="America/Los_Angeles" required></label><br><button>Create profile</button></form><form id="invite"><h2>Invite caregiver</h2><label>Profile ID <input name="childId" required></label><br><label>Caregiver account ID <input name="accountId" required></label><br><button>Generate private invite code</button></form><form id="accept"><h2>Accept invite</h2><label>Invite code <input name="code" required></label><br><button>Accept</button></form><form id="revoke"><h2>Remove caregiver</h2><label>Profile ID <input name="childId" required></label><br><label>Caregiver account ID <input name="accountId" required></label><br><button>Revoke access</button></form>';
 const ui=`
 const status=document.querySelector("#status");
 const call=async(path,data)=>{const r=await fetch(path,data===undefined?{}:{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(data)});const b=await r.json();if(!r.ok)throw Error(b.error||b.message||"Request failed");return b;};
 const refresh=async()=>{const el=document.querySelector("#state");if(el){const b=await call("/manage/me");el.textContent="Your account ID: "+b.accountId+"\\n"+b.children.map(c=>c.label+" ("+c.role+"): "+c.id).join("\\n");}};
 const bind=(id,fn)=>document.getElementById(id)?.addEventListener("submit",async e=>{e.preventDefault();try{await fn(Object.fromEntries(new FormData(e.target)),e.submitter);await refresh();}catch(err){status.textContent=err.message;}});
 const oauth_query=location.search.slice(1);
+const inviteCode=location.pathname==="/onboard"?location.hash.slice(1):"";
+if(inviteCode) history.replaceState(null,"",location.pathname);
+bind("onboard",async ()=>{
+  const PublicKey=window.PublicKeyCredential;
+  if(!PublicKey?.parseCreationOptionsFromJSON) throw Error("Use a browser that supports passkeys.");
+  const options=await call("/passkey/enroll/options",{code:inviteCode});
+  const credential=await navigator.credentials.create({publicKey:PublicKey.parseCreationOptionsFromJSON(options)});
+  if(!credential) throw Error("Passkey creation was cancelled.");
+  await call("/api/auth/passkey/verify-registration",{response:credential.toJSON(),createSession:true});
+  location.assign("/manage");
+});
+bind("passkey-login",async ()=>{
+  const PublicKey=window.PublicKeyCredential;
+  if(!PublicKey?.parseRequestOptionsFromJSON) throw Error("Use a browser that supports passkeys.");
+  const options=await call("/api/auth/passkey/generate-authenticate-options");
+  const credential=await navigator.credentials.get({publicKey:PublicKey.parseRequestOptionsFromJSON(options)});
+  if(!credential) throw Error("Passkey sign-in was cancelled.");
+  const b=await call("/api/auth/passkey/verify-authentication",{response:credential.toJSON(),...(oauth_query?{oauth_query}:{})});
+  if(oauth_query&&!b.url) throw Error("Start the MCP connection again.");
+  location.assign(b.url||"/manage");
+});
+bind("enrollment",async ()=>{
+  const b=await call("/manage/enrollment",{});
+  status.textContent="Share this 30-minute link privately. It creates an account, not profile access: "+location.origin+"/onboard#"+b.code;
+});
 bind("login",async d=>{const b=await call("/api/auth/sign-in/email",{...d,...(oauth_query?{oauth_query}:{})});location.assign(b.url||"/manage");});
 bind("setup",async d=>{await call("/signup",d);location.assign("/manage");});
 bind("consent",async (_,button)=>{const b=await call("/api/auth/oauth2/consent",{accept:button.value==="yes",oauth_query});if(!b.url)throw Error("No authorization redirect");location.assign(b.url);});
@@ -91,10 +127,33 @@ export default {async fetch(request: Request,env: Env){
         ?handlerFor(env.DB,claims.sub).fetch(req):json({error:"Unknown account"},401),{resource,requiredScopes:[scope]})(request);
     }
     if(path==="/api/auth/sign-up/email") return json({error:"Use account setup"},404);
-    if(path.startsWith("/api/auth/")) return await auth.handler(request);
+    if(path==="/api/auth/passkey/generate-register-options") return json({error:"Use a private account invitation"},404);
+    if(path==="/passkey/enroll/options"&&request.method==="POST"){
+      if(request.headers.get("Origin")!==origin) return json({error:"Origin denied"},403);
+      const session=await auth.api.getSession({headers:request.headers});
+      if(session) return json({error:"Open the link in a signed-out browser window"},409);
+      const payload=await request.json<{code?:string}>();
+      let account;
+      try{account=await enrollment(env.DB).find(payload.code);}catch(e){
+        if(e instanceof Error && "statusCode" in e && e.statusCode===403) return json({error:"This account invite is invalid or expired"},403);
+        throw e;
+      }
+      const target=new URL(origin+"/api/auth/passkey/generate-register-options");
+      target.searchParams.set("context",account.digest);
+      const reply=await auth.handler(new Request(target,{headers:request.headers}));
+      const headers=new Headers(reply.headers);
+      headers.set("Cache-Control","no-store");
+      return new Response(reply.body,{status:reply.status,headers});
+    }
+    if(path.startsWith("/api/auth/")){
+      if(!/^\/api\/auth\/[a-z0-9-]+(?:\/[a-z0-9-]+)*$/.test(path)) return json({error:"Not found"},404);
+      if(path.startsWith("/api/auth/passkey/") && !["generate-authenticate-options","verify-authentication","verify-registration"].some(action=>path==="/api/auth/passkey/"+action)) return json({error:"Not found"},404);
+      return await auth.handler(request);
+    }
     if(request.method==="GET"){
       if(path==="/ui.js") return new Response(ui,{headers:{"Content-Type":"text/javascript; charset=utf-8","Cache-Control":"no-store","X-Content-Type-Options":"nosniff"}});
       if(path==="/"||path==="/sign-in") return form("Caregiver sign-in",htmlLogin);
+      if(path==="/onboard") return form("Set up your caregiver passkey",htmlOnboard);
       if(path==="/setup") return form("Private account setup",htmlSetup);
       if(path==="/consent") return form("Connect an MCP client",'<p>Allow the client that started this request to read and log events for your shared profiles. Only allow a connection you just initiated.</p><form id="consent"><button value="yes">Allow</button><button value="no">Deny</button></form>');
       if(path==="/manage") return form("Manage caregiver access",htmlManage);
@@ -112,6 +171,7 @@ export default {async fetch(request: Request,env: Env){
     if(request.method==="GET"&&path==="/manage/me") return json({accountId:session.user.id,children:await t.list()});
     if(request.method!=="POST") return json({error:"Method not allowed"},405);
     const payload=await request.json();
+    if(path==="/manage/enrollment") return json(await enrollment(env.DB).issue(session.user.id),201);
     if(path==="/manage/children") return json(await t.create(payload),201);
     if(path==="/manage/accept") return json(await t.accept(payload));
     const match=path.match(/^\/manage\/children\/([\da-f-]{36})\/(invite|revoke)$/i);
