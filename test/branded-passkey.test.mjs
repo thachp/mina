@@ -321,6 +321,19 @@ test("Branded browser onboarding keeps the same passkey at the original issuer",
     await page.getByRole("button",{name:"Sign out"}).click();
     await page.waitForURL(branded+"/sign-in",{timeout:4000});
 
+    const reportDraft=new URL(branded+"/reports");
+    reportDraft.hash=new URLSearchParams({shareProfile:activeProfile,shareFrom:"2020-11-01",shareTo:"2020-11-02",shareEmail:"synthetic-doctor@example.test"}).toString();
+    await page.goto(reportDraft.href);
+    await page.waitForURL(branded+"/sign-in?next=reports"+reportDraft.hash,{timeout:4000});
+    await page.getByRole("button",{name:"Sign in with a passkey"}).click();
+    await page.waitForURL(branded+"/reports",{timeout:6000});
+    await page.getByRole("button",{name:"Send secure link"}).waitFor({timeout:5000});
+    assert.equal(await page.getByLabel("Pediatrician email").inputValue(),"synthetic-doctor@example.test");
+    assert.equal(await page.locator("#share-form input[name=confirmed]").isChecked(),false);
+    await page.locator("#account-menu summary").click();
+    await page.getByRole("button",{name:"Sign out"}).click();
+    await page.waitForURL(branded+"/sign-in",{timeout:4000});
+
     const syntheticEmailInvite="1f63bbdd-c4fa-4ef4-8e43-49379c33cc90";
     await page.goto(branded+"/invite#emailInvite="+syntheticEmailInvite);
     await page.waitForURL(u=>u.pathname==="/sign-in");
