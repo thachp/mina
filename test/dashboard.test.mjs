@@ -57,3 +57,28 @@ test("Handoff distinguishes a measured zero from missing milk and reports runnin
   assert.equal(h.lastSleep.wakeTimeKnown,false);assert.equal(h.activeSleepTimer.elapsedMinutes,30);assert.equal(h.activeSleepTimer.status,"running");
   const empty=handoffSummary(summarize("America/Los_Angeles",now,[],[],[]),[],null,now,false);assert.equal(empty.today.milkConsumedMl,null);assert.equal(empty.lastFeeding,null);assert.equal(empty.activeSleepTimer,null);
 });
+
+test("Report calendar window is inclusive, bounded, and accounts for 25-hour DST day",async()=>{
+  const {reportWindow}=await import("../src/dashboard.ts");
+  const now=Date.parse("2026-11-02T12:00:00Z");
+  const window=reportWindow("America/Los_Angeles",now,"2026-10-31","2026-11-02");
+  assert.deepEqual(window.keys,["2026-10-31","2026-11-01","2026-11-02","2026-11-03"]);
+  assert.equal((window.bounds[2]-window.bounds[1])/3600000,25);
+  assert.equal(window.throughToday,true);
+  assert.throws(()=>reportWindow("America/Los_Angeles",now,"2026-10-01","2026-11-02"));
+  assert.throws(()=>reportWindow("America/Los_Angeles",now,"2026-11-03","2026-11-02"));
+  assert.throws(()=>reportWindow("America/Los_Angeles",now,"2026-11-02","2026-11-03"));
+  assert.throws(()=>reportWindow("America/Los_Angeles",now,"2026-02-30","2026-03-01"));
+  const rows=[
+    row("sleep","2026-10-31T06:30:00Z",{endedAt:"2026-10-31T08:30:00Z"}),
+    row("feeding","2026-11-02T10:00:00Z",{consumedMl:0,certainty:"measured"}),
+    row("feeding","2026-11-02T11:00:00Z",{certainty:"unknown"}),
+    row("feeding","2026-11-02T13:00:00Z",{consumedMl:100,certainty:"measured"})
+  ];
+  const report=summarize("America/Los_Angeles",now,rows,[],[],window);
+  assert.equal(report.days.length,3);
+  assert.equal(report.days[0].sleepMinutes,90);
+  assert.equal(report.days[2].measured,1);
+  assert.equal(report.days[2].measuredMl,0);
+  assert.equal(report.days[2].unknown,1);
+});

@@ -142,3 +142,18 @@ profiles do not include this new measurement.
 ### Caregiver handoff
 
 `get_care_summary` returns one bounded read-only snapshot for an authorized MCP-enabled profile, with the latest reported feeding, diaper, sleep, running timer and local-day totals. The dashboard uses the same presentation semantics for signed-in members. Missing amounts, estimated amounts and measured zero stay distinct. Completed sleep is clipped to the profile's local day with overlapping intervals counted once; unknown wake times are not guessed. A running timer is not a medical or real-time observation. Existing web-only per-app read grants do not authorize the new tool or timers.
+
+### Pediatrician report
+
+From the dashboard, choose **Pediatrician report**. Select an active care profile,
+an inclusive range of up to 31 local calendar days, and US or metric units.
+Review daily feedings (measured, estimated, unknown), diaper counts and completed
+sleep (known and estimated, without guessing wake-up times), plus dated weight
+and length measurements. Today is marked partial; missing entries aren't zero.
+Reports do not include photos or free-text notes. Access requires a signed-in
+active member, regardless of web-only or MCP mode. No new sharing grants are made.
+
+Use **Print / Save PDF** in the browser, then **Email report** to open a generic
+email draft. Choose the recipient and attach the reviewed PDF manually. Mina
+does not transmit care records by email, and saved or emailed copies are outside
+Mina's access controls.
