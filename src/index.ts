@@ -8,7 +8,7 @@ import {oauthProviderAuthServerMetadata} from "@better-auth/oauth-provider";
 import {createMcpHandler,McpServer} from "@modelcontextprotocol/server";
 import {D1Dialect} from "kysely-d1";
 import {ZodError} from "zod";
-import {tracker,eventInput,queryInput,profileInput,inviteInput,archiveInput,acceptInput,Failure} from "./store.ts";
+import {tracker,eventInput,mcpEventInput,photoInput,queryInput,profileInput,inviteInput,archiveInput,acceptInput,Failure} from "./store.ts";
 import {careLog} from "./care-log.ts";
 
 interface Env extends EmailInviteEnv {
@@ -97,9 +97,13 @@ function handlerFor(db: D1Database,actor: string,connection: string,web:string){
   return createMcpHandler(()=>{
     const server=new McpServer({name:"Caregiver tracker",version:"0.1.0"});
     server.registerTool("list_children",{description:"List profiles available to the signed-in caregiver.",annotations:{readOnlyHint:true,openWorldHint:false}},()=>toolResult(t.list()));
-    server.registerTool("log_event",{description:"Log one explicitly requested caregiver event. Do not infer missing or uncertain amounts. Reuse the same UUID idempotency key for retries.",inputSchema:eventInput,annotations:{readOnlyHint:false,destructiveHint:false,idempotentHint:true,openWorldHint:false}},x=>toolResult(t.log(x)));
+    server.registerTool("log_event",{description:"Log one explicitly requested caregiver event. Do not infer missing or uncertain amounts. Reuse the same UUID idempotency key for retries.",inputSchema:connection?mcpEventInput:eventInput,annotations:{readOnlyHint:false,destructiveHint:false,idempotentHint:true,openWorldHint:false}},x=>{
+      const {attachImage,...entry}=x as typeof x & {attachImage?:boolean};
+      return toolResult(t.log(entry).then(result=>attachImage&&connection?{...result,uploadUrl:new URL("/log/attach/"+result.eventId,web).href,photoAttached:false}:result));
+    });
     server.registerTool("query_events",{description:"Read events in a bounded inclusive-start, exclusive-end time range. Use the profile timezone for local days and follow cursors for totals. Separate estimated and unknown amounts from measured consumption. No entries means nothing was logged.",inputSchema:queryInput,annotations:{readOnlyHint:true,openWorldHint:false}},x=>toolResult(t.query(x)));
     if(connection){
+      server.registerTool("attach_image",{description:"On explicit request, prepare a private browser upload link for one existing care entry. This tool never transfers or retrieves an image. The caregiver signs into Mina and chooses the optional photo there; do not claim a photo was saved until they confirm.",inputSchema:photoInput,annotations:{readOnlyHint:true,openWorldHint:false}},x=>toolResult(t.photoLink(x,web)));
       const privateProfiles=tracker(db,actor,"web");
       server.registerTool("create_profile",{description:"Only on explicit request, create a private browser-only profile under this caregiver account. Ask for a label and IANA time zone; do not guess. The app does not get access to the profile or its records. Do not retry automatically.",inputSchema:profileInput,annotations:{readOnlyHint:false,destructiveHint:false,idempotentHint:false,openWorldHint:false}},x=>toolResult(privateProfiles.create(x).then(({childId})=>({childId,visibility:"web-only",manageUrl:new URL("/manage",web).href}))));
       server.registerTool("invite_caregiver",{description:"Prepare an owner-only invite review link using the recipient's exact Mina Account ID and profile ID (from Manage). The owner must review and generate the code in Mina. This tool sends nothing, creates no invitation, and grants no access.",inputSchema:inviteInput,annotations:{readOnlyHint:true,openWorldHint:false}},x=>toolResult(t.prepareInvite(x,web)));
@@ -127,11 +131,13 @@ const call=async(path,data)=>{const r=await fetch(path,data===undefined?{}:{meth
 const refresh=async()=>{const el=document.querySelector("#state");if(el){const b=await call("/manage/me");const select=document.querySelector("#archived-choice");select.replaceChildren(...b.archivedProfiles.map(p=>new Option(p.label,p.id)));document.querySelector("#archived-profiles").hidden=!b.archivedProfiles.length;if(b.archivedProfiles.length&&location.hash==="#archived-profiles")document.querySelector("#archived-profiles").scrollIntoView();el.textContent="Your account ID: "+b.accountId+"\\n"+b.children.map(c=>c.label+" ("+c.role+"): "+c.id).join("\\n");}};
 const bind=(id,fn)=>document.getElementById(id)?.addEventListener("submit",async e=>{e.preventDefault();try{await fn(Object.fromEntries(new FormData(e.target)),e.submitter);await refresh();}catch(err){status.textContent=err.message;}});
 const oauth_query=location.search.slice(1);
-const manageReturnHash=(()=>{
-  if(location.pathname!=="/sign-in"||oauth_query)return "";
-  if(location.hash==="#archived-profiles")return location.hash;
+const signInReturn=(()=>{
+  if(location.pathname!=="/sign-in"||oauth_query)return "/manage";
+  if(location.hash==="#archived-profiles")return "/manage"+location.hash;
   const p=new URLSearchParams(location.hash.slice(1));
-  return p.has("inviteProfile")&&p.has("inviteAccount")?location.hash:"";
+  const event=p.get("photoEvent");
+  if(event&&/^[a-f0-9-]{36}$/i.test(event))return "/log/attach/"+event;
+  return "/manage"+(p.has("inviteProfile")&&p.has("inviteAccount")?location.hash:"");
 })();
 const inviteCode=location.pathname==="/onboard"?location.hash.slice(1):"";
 if(inviteCode) history.replaceState(null,"",location.pathname);
@@ -180,7 +186,7 @@ bind("passkey-login",async ()=>{
   if(!credential) throw Error("Passkey sign-in was cancelled.");
   const b=await call("/api/auth/passkey/verify-authentication",{response:credential.toJSON(),...(oauth_query?{oauth_query}:{})});
   if(oauth_query&&!b.url) throw Error("Start the MCP connection again.");
-  location.assign(b.url||"/manage"+manageReturnHash);
+  location.assign(b.url||signInReturn);
 });
 bind("email-invite",async ()=>{
   const button=document.querySelector("#email-invite button");
@@ -196,7 +202,7 @@ bind("enrollment",async ()=>{
   link.textContent=link.href;
   status.replaceChildren("Share this 30-minute link privately. It creates an account, not profile access: ",link);
 });
-bind("login",async d=>{const b=await call("/api/auth/sign-in/email",{...d,...(oauth_query?{oauth_query}:{})});location.assign(b.url||"/manage"+manageReturnHash);});
+bind("login",async d=>{const b=await call("/api/auth/sign-in/email",{...d,...(oauth_query?{oauth_query}:{})});location.assign(b.url||signInReturn);});
 bind("setup",async d=>{await call("/signup",d);location.assign("/manage");});
 bind("consent",async (_,button)=>{const b=await call("/api/auth/oauth2/consent",{accept:button.value==="yes",oauth_query});if(!b.url)throw Error("No authorization redirect");location.assign(b.url);});
 bind("child",async d=>{await call("/manage/children",d);status.textContent="Profile created";});

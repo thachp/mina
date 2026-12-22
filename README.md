@@ -65,3 +65,14 @@ profile from the care log and MCP without deleting records, ends per-app read
 grants and cancels pending invitations. An owner can restore it under **Archived
 profiles** in Manage. Existing caregiver memberships remain; a private profile
 requires a new opt-in for MCP reads.
+
+### Optional care-entry photos
+
+The primary MCP endpoint supports `log_event` with optional `attachImage: true`
+and `attach_image` for existing entries available to the connection. They return
+a link to upload in Mina after signing in, not an in-chat file input. The event
+saves independently. Photos are not returned by MCP or included in reports.
+The browser resizes images and submits a JPEG up to 256 KiB; Mina strips JPEG
+metadata and keeps one photo per entry. Authorized caregivers can view it;
+the uploader or owner can remove it. Private logger entries offer the same
+upload button. Archiving or losing membership blocks image access as well.

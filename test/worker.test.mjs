@@ -13,7 +13,7 @@ test("Cloudflare Worker: OAuth and MCP caregiver lifecycle",async()=>{
   const mf=new Miniflare(convertV4MiniflareOptions({modules:true,script:outputFiles[0].text,d1Databases:["DB"],compatibilityDate:"2026-12-17",compatibilityFlags:["nodejs_compat"],bindings:{BASE_URL:base,BETTER_AUTH_SECRET:randomBytes(32).toString("hex"),SETUP_CODE:setup,ALLOW_DCR:"true",MCP_PUBLIC_ORIGIN:branded,MCP_API_ORIGIN:api,ALLOWED_MCP_CALLBACKS:"https://client.example.test/callback"}}));
   try{
     const db=await mf.getD1Database("DB");
-    for(const file of ["0001_auth.sql","0002_events.sql","0003_account_enrollment.sql","0004_email_enrollment.sql","0005_web_only_profiles.sql","0006_profile_mcp_read_access.sql","0007_archived_profiles.sql"]){
+    for(const file of ["0001_auth.sql","0002_events.sql","0003_account_enrollment.sql","0004_email_enrollment.sql","0005_web_only_profiles.sql","0006_profile_mcp_read_access.sql","0007_archived_profiles.sql","0008_care_entry_photos.sql"]){
       const sql=await readFile(new URL("../migrations/"+file,import.meta.url),"utf8");
       for(const stmt of sql.trim().split(/;\s*(?=create |alter |$)/i).filter(x=>x.trim())) await db.prepare(stmt).run();
     }
@@ -134,6 +134,29 @@ test("Cloudflare Worker: OAuth and MCP caregiver lifecycle",async()=>{
     assert.notEqual(first.isError,true,JSON.stringify(first));
     assert.deepEqual(await tool(caregiverToken,"log_event",ev),first);
     assert.equal((await tool(caregiverToken,"log_event",{...ev,event:{...ev.event,details:{...ev.event.details,consumedMl:60}}})).isError,true);
+    const withPhoto=await tool(ownerApiToken,"log_event",{...ev,idempotencyKey:randomUUID(),event:{kind:"sleep",occurredAt:"2026-12-18T19:00:00Z",details:{}},attachImage:true},api);
+    assert.notEqual(withPhoto.isError,true,JSON.stringify(withPhoto));
+    const {eventId:photoId,uploadUrl}=JSON.parse(withPhoto.content[0].text);
+    assert.equal(uploadUrl,branded+"/log/attach/"+photoId);
+    assert.equal((await tool(outsiderApiToken,"attach_image",{eventId:photoId},api)).isError,true);
+    assert.equal(JSON.parse((await tool(apiToken,"attach_image",{eventId:photoId},api)).content[0].text).uploadUrl,uploadUrl);
+    const photo=await readFile(new URL("./fixtures/synthetic-photo.jpg",import.meta.url));
+    const photoRequest=(method,cookie,body,origin=branded)=>mf.dispatchFetch(branded+"/log/photo/"+photoId,{method,headers:{origin,...(cookie?{cookie}:{}),...(body?{"content-type":"image/jpeg"}:{})},body});
+    assert.equal((await photoRequest("POST",owner.cookie,photo,"https://elsewhere.test")).status,403);
+    assert.equal((await photoRequest("POST",owner.cookie,Buffer.from("not a photo"))).status,415);
+    assert.equal((await photoRequest("POST",caregiver.cookie,photo)).status,201);
+    assert.equal((await photoRequest("POST",owner.cookie,photo)).status,409);
+    assert.equal((await photoRequest("GET")).status,401);
+    assert.equal((await photoRequest("GET",outsider.cookie)).status,404);
+    const sharedImage=await photoRequest("GET",owner.cookie);
+    assert.equal(sharedImage.status,200);
+    assert.match(sharedImage.headers.get("cache-control"),/no-store/);
+    const storedPhoto=Buffer.from(await sharedImage.arrayBuffer());
+    assert.ok(storedPhoto.length<photo.length);
+    assert.equal(storedPhoto.includes(Buffer.from("ICC_PROFILE")),false);
+    assert.equal(storedPhoto.readUInt16BE(),0xffd8);
+    const imageReport=await tool(ownerApiToken,"query_events",{childId,from:"2026-12-18T00:00:00Z",to:"2026-12-19T00:00:00Z"},api);
+    assert.doesNotMatch(imageReport.content[0].text,/hasPhoto|uploadUrl|synthetic-photo|base64/);
     const q={childId,from:"2026-12-19T08:00:00Z",to:"2026-12-20T08:00:00Z",kind:"feeding"};
     assert.equal((await tool(outsiderToken,"query_events",q)).isError,true);
     const report=JSON.parse((await tool(ownerToken,"query_events",q)).content[0].text);
@@ -192,6 +215,9 @@ test("Cloudflare Worker: OAuth and MCP caregiver lifecycle",async()=>{
     assert.equal((await tool(caregiverToken,"log_event",ev)).isError,true);
     await check(await webPost("/log/query",q,caregiver.cookie),403);
     await check(await webPost("/log/record",webEv,caregiver.cookie),403);
+    assert.equal((await photoRequest("GET",caregiver.cookie)).status,404);
+    assert.equal((await photoRequest("DELETE",owner.cookie)).status,204);
+    assert.equal((await photoRequest("GET",owner.cookie)).status,404);
 
     // Simulate an accidental missing care entry, not an intended deletion.
     // Recover only its data into the current schema. No older membership,

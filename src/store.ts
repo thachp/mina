@@ -21,6 +21,8 @@ export const eventInput = z.object({
     z.object({...time,kind:z.literal("observation"),details:z.object({note:z.string().trim().min(1).max(500)}).strict()}).strict(),
   ]),
 }).strict().refine(({event:e}) => e.kind !== "sleep" || !e.details.endedAt || e.details.endedAt > e.occurredAt, "Sleep end must follow start");
+export const mcpEventInput=eventInput.safeExtend({attachImage:z.boolean().optional()});
+export const photoInput=z.object({eventId:uuid}).strict();
 export const queryInput = z.object({
   childId:uuid, from:instant, to:instant,
   kind:z.enum(["feeding","diaper","sleep","weight","observation"]).optional(),
@@ -37,7 +39,7 @@ const digest = async (x: string) => Array.from(new Uint8Array(await crypto.subtl
 export class Failure extends Error { readonly status: number; constructor(status: number,message: string){super(message);this.status=status;} }
 const deny = () => new Failure(403,"Access denied");
 interface EventRow {
-  id: string; kind: string; occurred_at: string; recorded_at: string; actor_id: string; details: string;
+  id: string; kind: string; occurred_at: string; recorded_at: string; actor_id: string; details: string; has_photo?: number; remove_photo?: number;
 }
 export function tracker(db: D1Database, actor: string, channel:"manage"|"mcp"|"web"="manage",connection=""){
   const stmt = (sql: string,...args: (string | number)[])=>db.prepare(sql).bind(...args);
@@ -155,6 +157,13 @@ export function tracker(db: D1Database, actor: string, channel:"manage"|"mcp"|"w
       if(!owner.results.length) throw deny();
       return {ok:true};
     },
+    async photoLink(input:unknown,web:string){
+      const {eventId}=photoInput.parse(input);
+      if(channel!=="mcp"||!connection)throw deny();
+      const row=await stmt("SELECT 1 AS allowed FROM event WHERE id=? AND "+access("m.child_id=event.child_id",true),eventId,actor,...readArgs).first();
+      if(!row)throw deny();
+      return {uploadUrl:new URL("/log/attach/"+eventId,web).href,photoAttached:false};
+    },
     async log(input: unknown){
       const {childId,idempotencyKey:key,event:{kind,occurredAt,details}}=eventInput.parse(input);
       const payload=JSON.stringify(details), rowId=id();
@@ -174,14 +183,17 @@ export function tracker(db: D1Database, actor: string, channel:"manage"|"mcp"|"w
       if(q.kind){filter+=" AND kind=?";args.push(q.kind);}
       const descending=channel==="web";
       if(q.cursor){filter+=descending?" AND (occurred_at,id)<(?,?)":" AND (occurred_at,id)>(?,?)";args.push(q.cursor.at,q.cursor.id);}
+      const photos=channel==="web"?`,EXISTS(SELECT 1 FROM care_entry_photo p WHERE p.event_id=event.id) AS has_photo,
+        EXISTS(SELECT 1 FROM care_entry_photo p JOIN membership m ON m.child_id=event.child_id
+          WHERE p.event_id=event.id AND m.actor_id=? AND (p.uploader_id=m.actor_id OR m.role='owner')) AS remove_photo`:"";
       const [permission,data]=await db.batch([
         stmt("SELECT c.timezone FROM membership m JOIN child c ON c.id=m.child_id WHERE m.child_id=? AND m.actor_id=?"+readMode,q.childId,actor,...readArgs),
-        stmt("SELECT id,kind,occurred_at,recorded_at,actor_id,details FROM event WHERE child_id=? AND occurred_at>=? AND occurred_at<? AND "+access("m.child_id=event.child_id",true)+filter+(descending?" ORDER BY occurred_at DESC,id DESC LIMIT ?":" ORDER BY occurred_at,id LIMIT ?"),...args,q.limit+1)
+        stmt("SELECT id,kind,occurred_at,recorded_at,actor_id,details"+photos+" FROM event WHERE child_id=? AND occurred_at>=? AND occurred_at<? AND "+access("m.child_id=event.child_id",true)+filter+(descending?" ORDER BY occurred_at DESC,id DESC LIMIT ?":" ORDER BY occurred_at,id LIMIT ?"),...(channel==="web"?[actor]:[]),...args,q.limit+1)
       ]);
       if(!permission.results.length) throw deny();
       const page=(data.results as unknown as EventRow[]).slice(0,q.limit);
       const last=page.at(-1);
-      return {timezone:(permission.results[0] as {timezone: string}).timezone,events:page.map(e=>({id:e.id,kind:e.kind,occurredAt:e.occurred_at,recordedAt:e.recorded_at,recordedBy:e.actor_id,details:JSON.parse(e.details)})),nextCursor:last&&data.results.length>q.limit?{at:last.occurred_at,id:last.id}:null};
+      return {timezone:(permission.results[0] as {timezone: string}).timezone,events:page.map(e=>({id:e.id,kind:e.kind,occurredAt:e.occurred_at,recordedAt:e.recorded_at,recordedBy:e.actor_id,details:JSON.parse(e.details),...(channel==="web"?{hasPhoto:!!e.has_photo,canRemovePhoto:!!e.remove_photo}:{})})),nextCursor:last&&data.results.length>q.limit?{at:last.occurred_at,id:last.id}:null};
     }
   };
 }

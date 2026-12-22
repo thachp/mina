@@ -42,3 +42,7 @@ ready based on the local rehearsal or on bookmark availability alone.
 Do not roll back to a Worker version without archive-aware access checks after
 archiving has been used. Keep routes offline if no compatible version is
 available, rather than reopening archived profiles via an older Worker.
+
+Care photos live separately from entries. Restoring an entry does not restore
+its old photo. Do not restore a photo from a backup unless it was independently
+confirmed as accidentally lost rather than intentionally removed.
