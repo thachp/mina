@@ -284,6 +284,17 @@ test("Cloudflare Worker: OAuth and MCP caregiver lifecycle",async()=>{
     assert.equal(JSON.parse((await tool(ownerToken,"query_events",{...q,kind:undefined,cursor:p.nextCursor})).content[0].text).events.length,3);
     const webPost=(path,data,cookie)=>mf.dispatchFetch(branded+path,{method:"POST",headers:{"content-type":"application/json",origin:branded,...(cookie?{cookie}:{})},body:JSON.stringify(data)});
     await check(await webPost("/log/query",q),401);
+    // A signed-in caregiver can read MCP-enabled records in the browser without a privacy conversion.
+    const browserMcpRead=await check(await webPost("/log/query",{...q,kind:undefined},caregiver.cookie),200);
+    assert.equal(browserMcpRead.events.length,5);
+    assert.ok(browserMcpRead.events.every(e=>!e.canEdit));
+    assert.ok(browserMcpRead.events.some(e=>e.kind==="observation"&&e.details.note==="Synthetic observation"));
+    assert.equal((await check(await webPost("/log/query",{...q,kind:undefined},owner.cookie),200)).events.length,5);
+    await check(await webPost("/log/query",q,outsider.cookie),403);
+    const browserReadPhoto=await check(await webPost("/log/query",{childId,from:"2026-12-18T00:00:00Z",to:"2026-12-19T00:00:00Z"},owner.cookie),200);
+    assert.ok(browserReadPhoto.events.some(e=>e.id===photoId&&e.hasPhoto));
+    await check(await webPost("/log/edit",{childId,eventId:report.events[0].id,expectedVersion:report.events[0].version,event:{kind:"feeding",occurredAt:time,details:{offeredMl:90,consumedMl:55,certainty:"measured"}}},owner.cookie),403);
+    assert.equal(JSON.parse((await tool(ownerApiToken,"query_events",q,api)).content[0].text).events.length,1);
     await check(await webPost("/log/protect",{childId,confirmed:true},caregiver.cookie),403);
     await check(await webPost("/log/record",ev,owner.cookie),403);
     await check(await webPost("/log/protect",{childId,confirmed:true},owner.cookie),200);

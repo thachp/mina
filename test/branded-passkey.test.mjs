@@ -140,9 +140,16 @@ test("Branded browser onboarding keeps the same passkey at the original issuer",
     await page.goto(branded+"/manage#inviteProfile=1f63bbdd-c4fa-4ef4-8e43-49379c33cc89&inviteEmail=synthetic%40example.test");
     await page.getByText("This invitation review is for a profile you do not own",{exact:false}).waitFor({timeout:3500});
     assert.equal(await page.locator("#invite-email").isVisible(),false);
+    await db.prepare("INSERT INTO event(id,child_id,actor_id,kind,occurred_at,recorded_at,key,details) VALUES(?,?,?,?,?,?,?,?)")
+      .bind(randomUUID(),expectedProfile,account,"observation",new Date().toISOString(),new Date().toISOString(),randomUUID(),JSON.stringify({note:"Synthetic MCP observation"})).run();
     await page.goto(branded+"/log");
     await page.getByRole("heading",{name:"Care log",exact:true}).waitFor({timeout:3500});
     await page.getByText("MCP access is currently enabled.",{exact:false}).waitFor({timeout:3500});
+    await page.getByText("Observation: Synthetic MCP observation",{exact:true}).waitFor({timeout:3500});
+    assert.equal(await page.getByRole("heading",{name:"Log an event"}).isVisible(),false);
+    assert.equal(await page.getByText("Edit entry",{exact:true}).count(),0);
+    assert.equal(await page.getByText("Attach photo",{exact:true}).count(),0);
+    await page.getByText("Change profile privacy",{exact:true}).click();
     await page.getByLabel("I understand this turns off MCP access to this profile.",{exact:false}).check();
     await page.getByRole("button",{name:"Make this profile web-only"}).click();
     assert.equal(await page.locator("#care-units").inputValue(),"us");
@@ -152,8 +159,9 @@ test("Branded browser onboarding keeps the same passkey at the original issuer",
     await page.getByLabel("Drank (mL, optional)",{exact:true}).fill("0");
     await page.getByRole("button",{name:"Save event"}).click();
     await page.getByText("Feeding: 0 mL drank; 90 mL offered",{exact:true}).waitFor({timeout:3500});
-    await page.getByLabel("Choose photo").setInputFiles(new URL("./fixtures/synthetic-photo.jpg",import.meta.url).pathname);
-    await page.getByRole("button",{name:"Attach photo"}).click();
+    const feedingWithPhoto=page.locator("#events li").filter({hasText:"Feeding: 0 mL drank; 90 mL offered"});
+    await feedingWithPhoto.getByLabel("Choose photo").setInputFiles(new URL("./fixtures/synthetic-photo.jpg",import.meta.url).pathname);
+    await feedingWithPhoto.getByRole("button",{name:"Attach photo"}).click();
     await page.getByText("Photo attached.",{exact:true}).waitFor({timeout:3500});
     await page.waitForFunction(()=>document.querySelector("img.entry-photo")?.naturalWidth>0);
     await page.getByLabel("Drank (mL, optional)",{exact:true}).fill("90");

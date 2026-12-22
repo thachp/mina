@@ -55,7 +55,8 @@ export function tracker(db: D1Database, actor: string, channel:"manage"|"mcp"|"w
       AND EXISTS(SELECT 1 FROM json_each(o.scopes) WHERE value='mcp:access'))`;
   const readGrant = `m.role='owner' AND ${connected} AND EXISTS(SELECT 1 FROM profile_mcp_read_access g
       WHERE g.child_id=c.id AND g.actor_id=m.actor_id AND g.client_id=?)`;
-  const readMode=channel==="mcp"&&connection?active+` AND (c.web_only=0 OR (${readGrant}))`:mode;
+  // Browser members may read either profile mode. Mutation predicates still use mode.
+  const readMode=channel==="web"?active:channel==="mcp"&&connection?active+` AND (c.web_only=0 OR (${readGrant}))`:mode;
   const readArgs=channel==="mcp"&&connection?[connection,connection]:[];
   const access=(childCondition:string,reading=false)=>"EXISTS(SELECT 1 FROM membership m JOIN child c ON c.id=m.child_id WHERE "+childCondition+" AND m.actor_id=?"+(reading?readMode:mode)+")";
   const versionSql="COALESCE((SELECT MAX(r.version) FROM event_revision r WHERE r.event_id=event.id),0)";

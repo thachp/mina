@@ -8,9 +8,9 @@ const json=(body:unknown,status=200)=>Response.json(body,{status,headers:private
 const csp="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'";
 const html='<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">'+
  '<title>Wilhelmina · Care log</title><link rel="stylesheet" href="'+styleRoute+'"><link rel="stylesheet" href="/log/style.css"><script src="/log/app.js" defer></script>'+
-'<body>'+navigation("log")+'<main class="care-main">'+heading("Care log","DAILY CARE","Log a feeding, diaper, nap, or weight in one place.")+
+'<body>'+navigation("log")+'<main class="care-main">'+heading("Care log","DAILY CARE","View your shared feeding, diaper, sleep and growth timeline.")+
 '<section aria-labelledby="select-heading"><h2 id="select-heading">Care profile</h2><div class="care-selectors"><label>Profile <select id="profile" aria-label="Care profile"></select></label><label for="care-units">Units <select id="care-units"><option value="us">US (fl oz, lb)</option><option value="metric">Metric (mL, kg)</option></select></label></div>'+
-'<p id="mode"></p><form id="protect" hidden><label><input id="protect-ok" type="checkbox" required> I understand this turns off MCP access to this profile. Existing copies in other apps won’t be removed.</label><button>Make this profile web-only</button></form>'+
+'<p id="mode"></p><details id="protect-settings" hidden><summary>Change profile privacy</summary><form id="protect"><label><input id="protect-ok" type="checkbox" required> I understand this turns off MCP access to this profile. Existing copies in other apps won’t be removed.</label><button>Make this profile web-only</button></form></details>'+
 '<p class="help">Use test entries until recovery and backups have been checked.</p><details><summary>Create a separate web-only profile</summary><form id="new-profile"><label>Profile label <input name="label" required maxlength="60"></label><label>Time zone <input name="timezone" required maxlength="80" value="America/Los_Angeles"></label><button>Create private profile</button></form></details>'+
 '<details id="mcp" hidden><summary>MCP read access</summary><p>Allow one of your connected apps to read feeding, diaper, sleep and weight records. It can keep copies of what it reads even if you turn access off. This does not grant access to other caregivers or let the app log changes.</p><form id="mcp-access"><label>Connected app <select id="mcp-connection" required></select></label><p id="mcp-state"></p><label id="mcp-confirm" hidden><input id="mcp-confirm-ok" type="checkbox"> I want this app to read this profile’s records.</label><button id="mcp-save">Allow read access</button></form></details>'+
 '<p id="status" role="status"></p></section>'+
@@ -58,7 +58,7 @@ async function encodePhoto(file){
     throw Error("The photo is too large after resizing.");
   }finally{photo.close();}
 }
-function photoControls(e,refresh){
+function photoControls(e,refresh,readOnly=false){
   const path="/log/photo/"+encodeURIComponent(e.id);
   const box=document.createElement("div");box.className="photo-controls";
   const status=document.getElementById("photo-status");
@@ -75,12 +75,12 @@ function photoControls(e,refresh){
   if(e.hasPhoto){
     const image=document.createElement("img");image.src=path;image.alt="Care entry photo";image.loading="lazy";image.className="entry-photo";
     box.append(image);
-    if(e.canRemovePhoto){
+    if(!readOnly&&e.canRemovePhoto){
       const remove=document.createElement("button");remove.type="button";remove.textContent="Remove photo";
       remove.addEventListener("click",()=>{if(confirm("Remove this photo from the care entry?"))submit("DELETE",remove);});
       box.append(remove);
     }
-  }else{
+  }else if(!readOnly){
     const label=document.createElement("label"),input=document.createElement("input"),button=document.createElement("button");
     label.textContent="Choose photo";input.type="file";input.accept="image/*";label.append(input);
     button.type="button";button.textContent="Attach photo";button.disabled=true;
@@ -150,7 +150,7 @@ function describe(e){
   if(e.kind==="sleep")return "Sleep: "+(d.endedAt?"end recorded":"wake-up time unknown")+(d.startEstimated||d.endEstimated?" (estimated time)":"");
   if(e.kind==="weight")return "Weight: "+weightText(d.value,d.unit,unitMode);
   if(e.kind==="length")return "Length: "+lengthText(d.value,d.unit,unitMode)+" · "+lengthSourceText(d.source);
-  return "Observation";
+  return "Observation"+(d.note?": "+d.note:"");
 }
 function editControls(e,p){
   const menu=document.createElement("details"),summary=document.createElement("summary"),form=document.createElement("form"),status=document.createElement("p");
@@ -222,7 +222,7 @@ function editControls(e,p){
 }
 async function timeline(reset=true){
   const p=active();
-  if(!p?.webOnly)return;
+  if(!p)return;
   if(reset){events.replaceChildren();cursor=null;range={from:new Date(Date.now()-7*86400000).toISOString(),to:new Date(Date.now()+60_000).toISOString()};}
   const version=++timelineVersion;
   const result=await run("query",{childId:p.id,from:range.from,to:range.to,limit:20,...(cursor?{cursor}:{})});
@@ -238,8 +238,8 @@ async function timeline(reset=true){
     if(e.kind==="sleep"&&e.details.endedAt){
       const end=document.createElement("span");end.textContent=" · Ended "+format.format(new Date(e.details.endedAt));li.append(end);
     }
-    if(e.canEdit)li.append(editControls(e,p));
-    li.append(photoControls(e,timeline));events.append(li);
+    if(p.webOnly&&e.canEdit)li.append(editControls(e,p));
+    if(p.webOnly||e.hasPhoto)li.append(photoControls(e,timeline,!p.webOnly));events.append(li);
   }
   if(reset&&!result.events.length){const li=document.createElement("li");li.textContent="Nothing logged in this period.";events.append(li);}
   cursor=result.nextCursor;$("more").hidden=!cursor;
@@ -256,9 +256,9 @@ $("mcp-connection").addEventListener("change",syncMcp);
 async function show(){
   ++timelineVersion;
   const p=active(), allowed=!!p?.webOnly;
-  $("protect").hidden=!!(!p||allowed||p.role!=="owner");$("protect-ok").checked=false;
-  $("entry").hidden=!allowed;$("timeline").hidden=!allowed;$("more").hidden=true;
-  message($("mode"),!p?"Create a private profile, or ask its owner to share one.":allowed?"Web-only. Only signed-in caregivers on this website can use this log.":p.role==="owner"?"MCP access is currently enabled. Make this profile web-only before logging here.":"Ask the profile owner to make this profile web-only.");
+  $("protect-settings").hidden=!!(!p||allowed||p.role!=="owner");$("protect-settings").open=false;$("protect-ok").checked=false;
+  $("entry").hidden=!allowed;$("timeline").hidden=!p;$("more").hidden=true;events.replaceChildren();cursor=null;message($("timezone"),p?"Loading entries…":"");
+  message($("mode"),!p?"Create a profile, or ask its owner to share one.":allowed?"Web-only. Only signed-in caregivers on this website can use this log.":"MCP access is currently enabled. View your shared care log here and add entries through your connected agent.");
   message($("entry-status"),"");
   $("mcp").hidden=true;
   if(p?.webOnly&&p.role==="owner"){
@@ -272,7 +272,7 @@ async function show(){
     syncMcp();$("mcp").hidden=false;
     message($("mode"),connections.some(c=>c.enabled)?"Browser logging is on. You’ve allowed at least one connected app to read records.":"Private browser logging. No connected app can read this profile.");
   }
-  if(allowed)await timeline();
+  if(p)await timeline();
 }
 async function load(preferred){
   const data=await run("profiles",{});all=data.profiles;
@@ -281,7 +281,6 @@ async function load(preferred){
   profile.disabled=all.length===0;
   const recent=preferred||prefs.profile();
   if(all.some(p=>p.id===recent))profile.value=recent;
-  else if(all.some(p=>p.webOnly))profile.value=all.find(p=>p.webOnly).id;
   prefs.saveProfile(profile.value);
   await show();
 }
