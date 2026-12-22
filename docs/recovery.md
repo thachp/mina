@@ -46,3 +46,9 @@ available, rather than reopening archived profiles via an older Worker.
 Care photos live separately from entries. Restoring an entry does not restore
 its old photo. Do not restore a photo from a backup unless it was independently
 confirmed as accidentally lost rather than intentionally removed.
+
+Same-account backup sign-in now has a synthetic Chromium rehearsal. The test
+enrolls a separate authenticator, opens a fresh browser with only that backup,
+then verifies the original account ID and profile membership. Each caregiver
+still needs to enroll and test their own backup. This does not verify loss of
+all keys or a hosted D1 restore.

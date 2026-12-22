@@ -90,3 +90,10 @@ The dashboard and care log share the browser's US/metric preference and keep the
 last eligible profile selected when navigating in the same tab. Milk is stored
 in mL even when entered as fluid ounces; a display-unit change does not rewrite
 existing records. Sign-out clears the tab's profile selection.
+
+Under **Manage → Backup passkey**, confirm an existing passkey and register
+another on an independent device or security key. Try the new credential in a
+fresh browser before relying on it. The confirmation expires after three
+minutes and is single-use; setup leaves the current account and its profile
+memberships unchanged. This does not recover an account if all its passkeys
+are lost and does not replace a database backup.

@@ -31,7 +31,7 @@ test("Branded browser onboarding keeps the same passkey at the original issuer",
       BASE_URL:canonical,MCP_PUBLIC_ORIGIN:branded,BETTER_AUTH_SECRET:randomBytes(32).toString("hex"),SETUP_CODE:setup
     }}));
     const db=await mf.getD1Database("DB");
-    for(const file of ["0001_auth.sql","0002_events.sql","0003_account_enrollment.sql","0004_email_enrollment.sql","0005_web_only_profiles.sql","0006_profile_mcp_read_access.sql","0007_archived_profiles.sql","0008_care_entry_photos.sql"]){
+    for(const file of ["0001_auth.sql","0002_events.sql","0003_account_enrollment.sql","0004_email_enrollment.sql","0005_web_only_profiles.sql","0006_profile_mcp_read_access.sql","0007_archived_profiles.sql","0008_care_entry_photos.sql","0009_backup_passkey_proof.sql"]){
       const sql=await readFile(new URL("../migrations/"+file,import.meta.url),"utf8");
       for(const stmt of sql.trim().split(/;\s*(?=create |alter |$)/i).filter(x=>x.trim())) await db.prepare(stmt).run();
     }
@@ -68,7 +68,7 @@ test("Branded browser onboarding keeps the same passkey at the original issuer",
     const page=await context.newPage();
     const cdp=await context.newCDPSession(page);
     await cdp.send("WebAuthn.enable");
-    await cdp.send("WebAuthn.addVirtualAuthenticator",{options:{protocol:"ctap2",transport:"internal",hasResidentKey:true,hasUserVerification:true,isUserVerified:true,automaticPresenceSimulation:true}});
+    const original=(await cdp.send("WebAuthn.addVirtualAuthenticator",{options:{protocol:"ctap2",transport:"internal",hasResidentKey:true,hasUserVerification:true,isUserVerified:true,automaticPresenceSimulation:true}})).authenticatorId;
     await page.goto(branded+"/onboard#"+code);
     await page.getByRole("button",{name:"Create passkey"}).click();
     await page.waitForURL(branded+"/manage",{timeout:12_000}).catch(async e=>{throw Error(await page.locator("#status").textContent()||e.message);});
@@ -189,6 +189,32 @@ test("Branded browser onboarding keeps the same passkey at the original issuer",
     await page.waitForURL(canonical+"/manage",{timeout:12_000}).catch(async e=>{throw Error(await page.locator("#status").textContent()||e.message);});
     await page.waitForFunction(()=>document.querySelector("#state").textContent.includes("Your account ID:"));
     assert.equal((await page.locator("#state").textContent()).split("\n")[0],account);
+    await page.goto(branded+"/manage");
+    const postFromBrowser=(path,data)=>page.evaluate(async ({path,data})=>
+      (await fetch(path,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(data)})).status,{path,data});
+    assert.equal(await postFromBrowser("/manage/passkeys/register-options",{}),403);
+    await page.getByRole("button",{name:"Confirm current passkey"}).click();
+    await page.getByText("Confirmed. Now choose your spare device or security key.",{exact:true}).waitFor({timeout:5500}).catch(async e=>{throw Error(await page.locator("#backup-status").textContent()||e.message);});
+    await cdp.send("WebAuthn.removeVirtualAuthenticator",{authenticatorId:original});
+    const options={protocol:"ctap2",transport:"usb",hasResidentKey:true,hasUserVerification:true,isUserVerified:true,automaticPresenceSimulation:true};
+    const backup=(await cdp.send("WebAuthn.addVirtualAuthenticator",{options})).authenticatorId;
+    await page.getByRole("button",{name:"Add backup passkey"}).click();
+    await page.getByText("Backup passkey added.",{exact:false}).waitFor({timeout:5500}).catch(async e=>{throw Error(await page.locator("#backup-status").textContent()||e.message);});
+    assert.equal(await postFromBrowser("/manage/passkeys/register-options",{}),403,"The approval is single-use");
+    const newKeys=(await cdp.send("WebAuthn.getCredentials",{authenticatorId:backup})).credentials;
+    assert.equal(newKeys.length,1);
+    const secondBrowser=await browser.newContext(),second=await secondBrowser.newPage();
+    const secondCdp=await secondBrowser.newCDPSession(second);
+    await secondCdp.send("WebAuthn.enable");
+    const secondKey=(await secondCdp.send("WebAuthn.addVirtualAuthenticator",{options})).authenticatorId;
+    await secondCdp.send("WebAuthn.addCredential",{authenticatorId:secondKey,credential:newKeys[0]});
+    await second.goto(branded+"/manage");
+    await second.waitForURL(branded+"/sign-in",{timeout:5000});
+    await second.getByRole("button",{name:"Sign in with a passkey"}).click();
+    await second.waitForURL(branded+"/manage",{timeout:5500}).catch(async e=>{throw Error(await second.locator("#status").textContent()||e.message);});
+    await second.waitForFunction(()=>document.querySelector("#state").textContent.includes("Synthetic branded profile"));
+    assert.equal((await second.locator("#state").textContent()).split("\n")[0],account);
+    await secondBrowser.close();
   }finally{
     await browser?.close();
     if(server)await new Promise(r=>server.close(r));

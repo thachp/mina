@@ -1,5 +1,6 @@
 import {betterAuth} from "better-auth";
 import {passkey} from "@better-auth/passkey";
+import {backupPasskeys} from "./backup-passkeys.ts";
 import {enrollment} from "./enrollment.ts";
 import {emailInvite,emailRecipient,type EmailInviteEnv} from "./email-invite.ts";
 import {jwt} from "better-auth/plugins";
@@ -128,6 +129,7 @@ const passwordLogin='<form id="login"><label>Email <input name="email" type="ema
 const htmlLogin='<p>Use your existing Mina passkey. If this is your first visit, open your private account invitation first.</p><form id="passkey-login"><button>Sign in with a passkey</button></form>';
 const htmlSetup='<form id="setup"><label>Name <input name="name" required></label><br><label>Email <input name="email" type="email" required></label><br><label>Password <input name="password" type="password" required minlength="12"></label><br><label>Setup code <input name="setupCode" type="password" required></label><br><button>Create account</button></form>';
 const htmlOnboard='<p>Use this private invitation to set up a passkey. The profile owner will confirm sharing separately.</p><form id="onboard"><button>Create passkey</button></form>';
+const htmlBackup='<div class="settings-top"><form id="backup-passkey"><h2>Backup passkey</h2><p>First confirm your current passkey. Then save a second passkey on a spare device or security key you can use if you lose the first. Don’t remove your original until you’ve tried the backup.</p><div><button type="submit" value="confirm">Confirm current passkey</button> <button type="submit" id="add-backup" value="add" disabled>Add backup passkey</button></div><p id="backup-status" role="status"></p></form></div>';
 const htmlManage='<div class="settings-top"><section><h2>Your account &amp; profiles</h2><p>Share your Account ID with the profile owner so they can invite you.</p><pre id="state"></pre></section></div><div class="settings-grid"><form id="enrollment"><h2>Invite someone to Mina</h2><p>Creates an account only. Profile access is a separate invitation.</p><button>Create private account link</button></form><form id="child"><h2>New profile</h2><label>Profile label <input name="label" required maxlength="60"></label><br><label>Time zone <input name="timezone" value="America/Los_Angeles" required></label><br><button>Create profile</button></form><form id="invite"><h2>Invite caregiver</h2><p id="invite-review" hidden>Review the profile ID and recipient Account ID below before generating a private code. Nothing has been sent.</p><label>Profile ID <input name="childId" required></label><br><label>Caregiver account ID <input name="accountId" required></label><br><button>Generate private invite code</button></form><form id="accept"><h2>Accept invite</h2><label>Invite code <input name="code" required></label><br><button>Accept</button></form><section id="archived-profiles" class="settings-full" hidden><h2>Archived profiles</h2><form id="restore"><label>Archived profile <select id="archived-choice" name="childId" required></select></label><p>Restoring brings back access for existing caregivers. Private profiles must grant app access again separately.</p><label><input type="checkbox" name="confirmed" required> Restore access to this profile</label><br><button>Restore profile</button></form></section><form id="revoke"><h2>Remove caregiver</h2><label>Profile ID <input name="childId" required></label><br><label>Caregiver account ID <input name="accountId" required></label><br><button>Revoke access</button></form></div>';
 const ui=`
 const status=document.querySelector("#status");
@@ -192,6 +194,31 @@ bind("passkey-login",async ()=>{
   const b=await call("/api/auth/passkey/verify-authentication",{response:credential.toJSON(),...(oauth_query?{oauth_query}:{})});
   if(oauth_query&&!b.url) throw Error("Start the MCP connection again.");
   location.assign(b.url||signInReturn);
+});
+bind("backup-passkey",async(_,button)=>{
+  const form=document.querySelector("#backup-passkey"),add=document.querySelector("#add-backup"),status=document.querySelector("#backup-status");
+  if(form.dataset.busy)return;
+  form.dataset.busy="1";status.textContent="";
+  try{
+    const PublicKey=window.PublicKeyCredential;
+    if(!PublicKey?.parseCreationOptionsFromJSON||!PublicKey?.parseRequestOptionsFromJSON)throw Error("Use a browser that supports passkeys.");
+    await checkRelatedOrigin();
+    if(button.value==="confirm"){
+      add.disabled=true;
+      const options=await call("/manage/passkeys/reauth-options",{});
+      const credential=await getCredential(options);
+      if(!credential)throw Error("Passkey confirmation was cancelled.");
+      await call("/manage/passkeys/reauth",{response:credential.toJSON()});
+      add.disabled=false;status.textContent="Confirmed. Now choose your spare device or security key.";
+    }else{
+      const options=await call("/manage/passkeys/register-options",{});
+      const credential=await createCredential(options);
+      if(!credential)throw Error("Backup passkey creation was cancelled.");
+      await call("/manage/passkeys/register",{response:credential.toJSON()});
+      add.disabled=true;status.textContent="Backup passkey added. Test it in a separate browser using only the backup.";
+    }
+  }catch(err){status.textContent=err.message;}
+  finally{delete form.dataset.busy;}
 });
 bind("email-invite",async ()=>{
   const button=document.querySelector("#email-invite button");
@@ -325,7 +352,7 @@ export default {async fetch(request: Request,env: Env){
         if(!session)return new Response(null,{status:302,headers:{"Cache-Control":"no-store",Location:"/sign-in"}});
         const recipient=actionOrigin===web?emailRecipient(env,session.user.id):null;
         const emailForm=recipient?'<section><h2>Email an account invitation</h2><p>To: '+recipient+'. This only sends a one-time test account link, not profile access.</p><form id="email-invite"><button>Send email invite</button></form></section>':"";
-        return page("Manage caregiver access",(emailForm?'<div class="settings-top">'+emailForm+'</div>':"")+htmlManage,true);
+        return page("Manage caregiver access",(emailForm?'<div class="settings-top">'+emailForm+'</div>':"")+htmlBackup+htmlManage,true);
       }
     }
     if(request.method==="POST"&&request.headers.get("Origin")!==actionOrigin) return json({error:"Origin denied"},403);
@@ -340,6 +367,9 @@ export default {async fetch(request: Request,env: Env){
     const t=tracker(env.DB,session.user.id);
     if(request.method==="GET"&&path==="/manage/me") return json({accountId:session.user.id,children:await t.list(),archivedProfiles:await t.listArchived()});
     if(request.method!=="POST") return json({error:"Method not allowed"},405);
+    if(path.startsWith("/manage/passkeys/")){
+      return await backupPasskeys(request,env.DB,commonAuthOptions(env,actionOrigin),new URL(origin).hostname,session.user.id,session.session.id);
+    }
     const payload=await request.json();
     if(path==="/manage/enrollment") return json(await enrollment(env.DB).issue(session.user.id),201);
     if(path==="/manage/enrollment/email"){
