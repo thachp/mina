@@ -23,6 +23,26 @@ interface Env extends EmailInviteEnv {
 const scope="mcp:access";
 // Request renewable authorization; only mcp:access is required for tool calls.
 const connectionScopes=[scope,"offline_access"];
+const chatgptCallback="https://chatgpt.com/connector_platform_oauth_redirect";
+// ChatGPT's existing app can retain the original access-only scope even when
+// its registered grants support refresh. Offer renewal as a server policy at
+// authorization time, never by editing an existing consent or issuing a token
+// without the signed OAuth consent flow. The user can choose one hour instead.
+async function renewableAuthorization(request:Request,env:Env,url:URL){
+  const q=url.searchParams;
+  if(request.method!=="GET"||url.pathname!=="/api/auth/oauth2/authorize"||
+    q.get("redirect_uri")!==chatgptCallback||!permittedCallbacks(env).has(chatgptCallback)||
+    q.get("scope")!==scope||q.get("response_type")!=="code"||q.get("code_challenge_method")!=="S256"||
+    !q.get("code_challenge")||!q.get("client_id")||q.has("request")||q.has("request_uri")||
+    q.get("prompt")?.split(" ").includes("none")||
+    !env.MCP_API_ORIGIN||q.get("resource")!==new URL(env.MCP_API_ORIGIN).origin+"/mcp"||
+    ["client_id","redirect_uri","resource","scope","response_type","code_challenge","code_challenge_method","prompt"].some(k=>q.getAll(k).length>1))return request;
+  const client=await env.DB.prepare(`SELECT "scopes","grantTypes","redirectUris" FROM "oauthClient" WHERE "clientId"=? AND "tokenEndpointAuthMethod"='none' AND ("disabled" IS NULL OR "disabled"=0)`).bind(q.get("client_id")).first<{scopes:string;grantTypes:string;redirectUris:string}>();
+  if(!client)return request;
+  if(!JSON.parse(client.scopes).includes("offline_access")||!JSON.parse(client.grantTypes).includes("refresh_token")||!JSON.parse(client.redirectUris).includes(chatgptCallback))return request;
+  const upgraded=new URL(url);upgraded.searchParams.set("scope",connectionScopes.join(" "));
+  return new Request(upgraded,request);
+}
 const json=(body: unknown,status=200)=>Response.json(body,{status,headers:{"Cache-Control":"no-store"}});
 const pageHeaders={"Content-Type":"text/html; charset=utf-8","Cache-Control":"no-store","Referrer-Policy":"no-referrer","X-Content-Type-Options":"nosniff","Content-Security-Policy":"default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"};
 function originOf(env: Env){
@@ -305,7 +325,7 @@ bind("enrollment",async ()=>{
 });
 bind("login",async d=>{const b=await call("/api/auth/sign-in/email",{...d,...(oauth_query?{oauth_query}:{})});location.assign(b.url||signInReturn);});
 bind("setup",async d=>{await call("/signup",d);location.assign("/manage");});
-bind("consent",async (_,button)=>{const b=await call("/api/auth/oauth2/consent",{accept:button.value==="yes",oauth_query});if(!b.url)throw Error("No authorization redirect");location.assign(b.url);});
+bind("consent",async (_,button)=>{const b=await call("/api/auth/oauth2/consent",{accept:["yes","hour"].includes(button.value),...(button.value==="hour"?{scope:"mcp:access"}:{}),oauth_query});if(!b.url)throw Error("No authorization redirect");location.assign(b.url);});
 bind("child",async d=>{await call("/manage/children",d);status.textContent="Profile created";});
 bind("invite",async ({childId,...d})=>{const b=await call("/manage/children/"+encodeURIComponent(childId)+"/invite",d);status.textContent="Share this code privately: "+b.code;});
 bind("accept",async d=>{await call("/manage/accept",d);status.textContent="Invite accepted";});
@@ -419,14 +439,17 @@ export default {async fetch(request: Request,env: Env){
     if(path.startsWith("/api/auth/")){
       if(!/^\/api\/auth\/[a-z0-9-]+(?:\/[a-z0-9-]+)*$/.test(path)) return json({error:"Not found"},404);
       if(path.startsWith("/api/auth/passkey/") && !["generate-authenticate-options","verify-authentication","verify-registration"].some(action=>path==="/api/auth/passkey/"+action)) return json({error:"Not found"},404);
-      return await auth().handler(request);
+      return await auth().handler(await renewableAuthorization(request,env,url));
     }
     if(request.method==="GET"){
       if(path==="/ui.js") return new Response(ui,{headers:{"Content-Type":"text/javascript; charset=utf-8","Cache-Control":"no-store","X-Content-Type-Options":"nosniff"}});
       if(path==="/"||path==="/sign-in") return page("Caregiver sign-in",htmlLogin+(env.SETUP_CODE&&actionOrigin===origin?passwordLogin:""));
       if(path==="/onboard") return page("Set up your caregiver passkey",htmlOnboard);
       if(path==="/setup"&&env.SETUP_CODE) return page("Private account setup",htmlSetup);
-      if(path==="/consent") return page("Connect an MCP client",'<p>Allow the client that started this request to use Mina tools. If requested, this connection can renew its access for up to 30 days per refresh token without another passkey prompt. Private profiles stay private until you grant read access separately. Only allow a connection you just initiated.</p><form id="consent"><button value="yes">Allow</button><button value="no">Deny</button></form>');
+      if(path==="/consent"){
+        const renewable=url.searchParams.get("scope")?.split(" ").includes("offline_access");
+        return page("Connect an MCP client",'<p>Allow the client that started this request to use Mina tools. Private profiles stay private until you grant read access separately. Only allow a connection you just initiated.</p>'+(renewable?'<p>Stay connected lets this app renew access without another passkey prompt, using rotating credentials valid for up to 30 days each. Your caregiver permissions still apply.</p>':'')+'<form id="consent">'+(renewable?'<button value="yes">Allow and stay connected</button><button value="hour">Allow for one hour</button>':'<button value="yes">Allow</button>')+'<button value="no">Deny</button></form>');
+      }
       if(path==="/manage"){
         const session=await auth().api.getSession({headers:request.headers});
         if(!session)return new Response(null,{status:302,headers:{"Cache-Control":"no-store",Location:"/sign-in?next=manage"}});

@@ -11,7 +11,7 @@ const api="https://api.branded.example.test";
 const setup=randomBytes(24).toString("hex");
 test("Cloudflare Worker: OAuth and MCP caregiver lifecycle",async()=>{
   const {outputFiles}=await build({entryPoints:["src/index.ts"],bundle:true,format:"esm",platform:"neutral",mainFields:["module","main"],external:["node:*","cloudflare:*"],write:false});
-  const mf=new Miniflare(convertV4MiniflareOptions({modules:true,script:outputFiles[0].text,d1Databases:["DB"],compatibilityDate:"2026-12-17",compatibilityFlags:["nodejs_compat"],bindings:{BASE_URL:base,BETTER_AUTH_SECRET:randomBytes(32).toString("hex"),SETUP_CODE:setup,ALLOW_DCR:"true",MCP_PUBLIC_ORIGIN:branded,MCP_API_ORIGIN:api,ALLOWED_MCP_CALLBACKS:"https://client.example.test/callback"}}));
+  const mf=new Miniflare(convertV4MiniflareOptions({modules:true,script:outputFiles[0].text,d1Databases:["DB"],compatibilityDate:"2026-12-17",compatibilityFlags:["nodejs_compat"],bindings:{BASE_URL:base,BETTER_AUTH_SECRET:randomBytes(32).toString("hex"),SETUP_CODE:setup,ALLOW_DCR:"true",MCP_PUBLIC_ORIGIN:branded,MCP_API_ORIGIN:api,ALLOWED_MCP_CALLBACKS:"https://client.example.test/callback,https://chatgpt.com/connector_platform_oauth_redirect"}}));
   try{
     const db=await mf.getD1Database("DB");
     for(const file of ["0001_auth.sql","0002_events.sql","0003_account_enrollment.sql","0004_email_enrollment.sql","0005_web_only_profiles.sql","0006_profile_mcp_read_access.sql","0007_archived_profiles.sql","0008_care_entry_photos.sql","0009_backup_passkey_proof.sql","0010_event_revisions.sql","0011_profile_deletion.sql","0012_shared_sleep_timers.sql","0013_sleep_timer_recovery.sql"]){
@@ -53,10 +53,10 @@ test("Cloudflare Worker: OAuth and MCP caregiver lifecycle",async()=>{
     const redirectUri="https://client.example.test/callback";
     const client=await check(await post(register,{client_name:"Synthetic test client",redirect_uris:[redirectUri],token_endpoint_auth_method:"none",grant_types:["authorization_code"],response_types:["code"],scope:"mcp:access"}),201);
     let testLoginIp=50;
-    async function tokenFor(user,resource=base+"/mcp",selected=client,requestedScope="mcp:access",full=false){
+    async function tokenFor(user,resource=base+"/mcp",selected=client,requestedScope="mcp:access",full=false,callbackUri=redirectUri,shortConsent=false){
       const verifier=randomBytes(32).toString("base64url");
       const challenge=createHash("sha256").update(verifier).digest("base64url");
-      const params=new URLSearchParams({client_id:selected.client_id,response_type:"code",redirect_uri:redirectUri,scope:requestedScope,resource,code_challenge:challenge,code_challenge_method:"S256",state:randomUUID()});
+      const params=new URLSearchParams({client_id:selected.client_id,response_type:"code",redirect_uri:callbackUri,scope:requestedScope,resource,code_challenge:challenge,code_challenge_method:"S256",state:randomUUID()});
       const authorization=new URL(discovery.authorization_endpoint).pathname+"?"+params;
       const before=await fetch(authorization);
       assert.equal(before.status,302,await before.clone().text());
@@ -70,11 +70,15 @@ test("Cloudflare Worker: OAuth and MCP caregiver lifecycle",async()=>{
       assert.equal(a.status,302,await a.clone().text());
       const consent=new URL(a.headers.get("location"),base);
       assert.equal(consent.pathname,"/consent");
-      const c=await check(await post("/api/auth/oauth2/consent",{accept:true,oauth_query:consent.search.slice(1)},updated),200);
+      if(callbackUri.includes("chatgpt.com")){
+        const consentPage=await fetch(consent.pathname+consent.search,{headers:{cookie:updated}});
+        assert.match(await consentPage.text(),/Allow and stay connected/);
+      }
+      const c=await check(await post("/api/auth/oauth2/consent",{accept:true,...(shortConsent?{scope:"mcp:access"}:{}),oauth_query:consent.search.slice(1)},updated),200);
       const callback=new URL(c.url);
       assert.equal(callback.searchParams.get("state"),params.get("state"));
       const code=callback.searchParams.get("code");assert.ok(code,callback.href);
-      const r=await fetch(new URL(discovery.token_endpoint).pathname,{method:"POST",body:new URLSearchParams({grant_type:"authorization_code",client_id:selected.client_id,redirect_uri:redirectUri,code,code_verifier:verifier,resource})});
+      const r=await fetch(new URL(discovery.token_endpoint).pathname,{method:"POST",body:new URLSearchParams({grant_type:"authorization_code",client_id:selected.client_id,redirect_uri:callbackUri,code,code_verifier:verifier,resource})});
       const result=await check(r,200);
       return full?result:result.access_token;
     }
@@ -107,6 +111,14 @@ test("Cloudflare Worker: OAuth and MCP caregiver lifecycle",async()=>{
     assert.ok(renewed.refresh_token&&renewed.refresh_token!==initial.refresh_token);
     assert.equal((await rpc(renewed.access_token,"tools/list",undefined,api)).status,200);
     assert.equal((await rpc(renewed.access_token,"tools/list",undefined,branded)).status,401);
+    const chatgptUri="https://chatgpt.com/connector_platform_oauth_redirect";
+    const cachedClient=await check(await post(register,{client_name:"Synthetic cached ChatGPT client",redirect_uris:[chatgptUri],token_endpoint_auth_method:"none",grant_types:["authorization_code","refresh_token"],response_types:["code"],scope:"mcp:access"}),201);
+    const upgraded=await tokenFor(caregiver,api+"/mcp",cachedClient,"mcp:access",true,chatgptUri);
+    assert.ok(upgraded.refresh_token);
+    assert.match(upgraded.scope,/offline_access/);
+    const oneHour=await tokenFor(outsider,api+"/mcp",cachedClient,"mcp:access",true,chatgptUri,true);
+    assert.equal(oneHour.refresh_token,undefined);
+    assert.equal(oneHour.scope,"mcp:access");
     const accessOnly=await tokenFor(outsider,api+"/mcp",renewable,"mcp:access",true);
     assert.equal(accessOnly.refresh_token,undefined);
     const replay=await refresh(initial.refresh_token);
