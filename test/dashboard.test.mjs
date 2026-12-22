@@ -22,6 +22,7 @@ test("Care dashboard follows Pacific calendar days across DST without inventing 
   assert.equal(sun.date,"2026-11-01");assert.equal(sun.sleepMinutes,150);
   assert.equal(mon.date,"2026-11-02");assert.equal(mon.sleepMinutes,30);
   assert.deepEqual([mon.feeds,mon.measured,mon.estimated,mon.unknown,mon.consumedMl,mon.offeredMl],[3,1,1,1,40,150]);
+  assert.deepEqual([mon.measuredMl,mon.estimatedMl],[0,40]);
   assert.deepEqual([mon.diapers,mon.wet,mon.soiled,mon.unendedSleep],[1,1,1,1]);
   assert.equal(out.lastWeight.value,7.3);
   assert.equal(out.days[0].measured,0);

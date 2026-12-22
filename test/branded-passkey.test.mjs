@@ -4,7 +4,7 @@ import {access,mkdtemp,readFile,rm} from "node:fs/promises";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {execFileSync} from "node:child_process";
-import {createHash,createPublicKey,randomBytes} from "node:crypto";
+import {createHash,createPublicKey,randomBytes,randomUUID} from "node:crypto";
 import {createServer} from "node:https";
 import {build} from "esbuild";
 import {Miniflare,convertV4MiniflareOptions} from "miniflare";
@@ -127,6 +127,11 @@ test("Branded browser onboarding keeps the same passkey at the original issuer",
     assert.notEqual(await page.locator("#profile").inputValue(),activeProfile);
     await page.locator("#profile").selectOption(activeProfile);
     await page.getByText("Weight: 3.2 kg",{exact:true}).waitFor({timeout:3500});
+    const actorId=account.split(": ")[1],fixtureNow=Date.now();
+    const seed=async(kind,details)=>db.prepare("INSERT INTO event(id,child_id,actor_id,kind,occurred_at,recorded_at,key,details) VALUES(?,?,?,?,?,?,?,?)")
+      .bind(randomUUID(),activeProfile,actorId,kind,new Date(fixtureNow-3600_000).toISOString(),new Date(fixtureNow).toISOString(),randomUUID(),JSON.stringify(details)).run();
+    await seed("diaper",{type:"both"});
+    await seed("sleep",{endedAt:new Date(fixtureNow-1800_000).toISOString(),endEstimated:true});
     await page.locator("#care-units").selectOption("us");
     await page.locator("header").getByRole("link",{name:"Dashboard"}).click();
     await page.getByRole("heading",{name:"Care dashboard"}).waitFor({timeout:3500});
@@ -135,11 +140,21 @@ test("Branded browser onboarding keeps the same passkey at the original issuer",
     assert.equal(await page.locator("#unit").inputValue(),"us");
     assert.match(await page.locator(".card").first().textContent(),/3.04 fl oz.*2 feedings/);
     assert.match(await page.locator("#zone").textContent(),/America\//);
+    const chart=page.locator("#chart-plot");
+    assert.match(await chart.locator("desc").textContent(),/Measured 3.04, Estimated 0 fl oz/);
+    await page.getByRole("button",{name:"Diapers",exact:true}).click();
+    assert.match(await chart.locator("desc").textContent(),/Wet 1, Soiled 1 changes/);
+    await page.getByRole("button",{name:"Sleep",exact:true}).click();
+    assert.match(await chart.locator("desc").textContent(),/Recorded 0, Estimated 30 min/);
+    await page.getByRole("button",{name:"Weight",exact:true}).click();
+    assert.match(await chart.locator("desc").textContent(),/7.05 lb/);
     assert.match(await page.locator(".card").last().textContent(),/7.05 lb/);
     await page.getByLabel("Units").selectOption("metric");
     assert.match(await page.locator(".card").first().textContent(),/90 mL/);
     assert.match(await page.locator(".card").last().textContent(),/3.2 kg/);
+    assert.match(await chart.locator("desc").textContent(),/3.2 kg/);
     await page.getByLabel("Units").selectOption("us");
+    await page.getByRole("button",{name:"Milk",exact:true}).click();
     assert.equal(await page.locator('nav [aria-current="page"]').textContent(),"Dashboard");
     if(process.env.MINA_DASHBOARD_SCREENSHOT){
       await page.setViewportSize({width:1280,height:1000});

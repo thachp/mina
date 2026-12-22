@@ -1,4 +1,5 @@
 import * as z from "zod";
+import {chartMarkup,chartCss,chartJs} from "./dashboard-charts.ts";
 import {carePreferencesJs} from "./browser-prefs.ts";
 import {footer,heading,navigation,styleRoute} from "./shell.ts";
 import {Failure} from "./store.ts";
@@ -33,7 +34,7 @@ function careWindow(timezone:string,now:number){
 
 export function summarize(timezone:string,now:number,rows:Row[],latest:Row[],recentWeights:Row[],window=careWindow(timezone,now)){
   const {keys,bounds}=window;
-  const days=keys.slice(0,7).map(date=>({date,feeds:0,offeredMl:0,offeredCount:0,consumedMl:0,measured:0,estimated:0,unknown:0,wet:0,soiled:0,diapers:0,sleepMinutes:0,estimatedSleepMinutes:0,completedSleep:0,unendedSleep:0}));
+  const days=keys.slice(0,7).map(date=>({date,feeds:0,offeredMl:0,offeredCount:0,consumedMl:0,measuredMl:0,estimatedMl:0,measured:0,estimated:0,unknown:0,wet:0,soiled:0,diapers:0,sleepMinutes:0,estimatedSleepMinutes:0,completedSleep:0,unendedSleep:0}));
   const sleeps:Array<[number,number]>=[],estimates:Array<[number,number]>=[];
   for(const row of rows){
     const ts=Date.parse(row.occurred_at);
@@ -53,7 +54,7 @@ export function summarize(timezone:string,now:number,rows:Row[],latest:Row[],rec
       day.feeds++;
       if(typeof d.offeredMl==="number"){day.offeredCount++;day.offeredMl+=d.offeredMl;}
       if(typeof d.consumedMl==="number"&&(d.certainty==="measured"||d.certainty==="estimated")){
-        day.consumedMl+=d.consumedMl; if(d.certainty==="measured")day.measured++;else day.estimated++;
+        day.consumedMl+=d.consumedMl;if(d.certainty==="measured"){day.measured++;day.measuredMl+=d.consumedMl;}else{day.estimated++;day.estimatedMl+=d.consumedMl;}
       }else day.unknown++;
     }else if(day&&row.kind==="diaper"){
       day.diapers++;
@@ -91,19 +92,20 @@ export function summarize(timezone:string,now:number,rows:Row[],latest:Row[],rec
 const page='<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Wilhelmina · Dashboard</title><link rel="stylesheet" href="'+styleRoute+'"><link rel="stylesheet" href="/dashboard.css"><script src="/dashboard.js" defer></script><body>'+navigation("dashboard")+'<main>'+
 '<section class="dashboard-head">'+heading("Care dashboard","AT A GLANCE","Today’s care and the last seven days.")+
 '<div class="dashboard-filters panel"><label for="profile">Care profile</label><select id="profile"></select><label for="unit">Units</label><select id="unit"><option value="us">US (fl oz, lb)</option><option value="metric">Metric (mL, kg)</option></select><button id="refresh">Refresh</button></div><p id="status" role="status">Loading your profiles…</p></section>'+
-'<div id="report" hidden><div class="section-title"><h2>Today</h2><p id="zone"></p></div><div id="cards" class="cards"></div><section class="panel history"><h2>Last 7 days</h2><p>Milk includes estimated amounts. “Both” diapers count in both columns.</p><table><caption class="sr">Daily amounts and care totals</caption><thead><tr><th scope="col">Day</th><th scope="col">Milk</th><th scope="col">Wet</th><th scope="col">Soiled</th><th scope="col">Sleep</th></tr></thead><tbody id="days"></tbody></table><p class="note">A dash means no usable amount was logged. Sleep excludes unknown wake-up times. A ~ marks an estimated duration; overlaps count once.</p></section><section class="panel weights"><h2>Recent weights</h2><p>Recorded measurements from the last 30 days, up to 30 entries.</p><ul id="weights"></ul></section></div></main>'+footer(true)+'</body></html>';
-const css=`
+'<div id="report" hidden><div class="section-title"><h2>Today</h2><p id="zone"></p></div><div id="cards" class="cards"></div>'+chartMarkup+'<section class="panel history"><h2>Last 7 days</h2><p>Milk includes estimated amounts. “Both” diapers count in both columns.</p><table><caption class="sr">Daily amounts and care totals</caption><thead><tr><th scope="col">Day</th><th scope="col">Milk</th><th scope="col">Wet</th><th scope="col">Soiled</th><th scope="col">Sleep</th></tr></thead><tbody id="days"></tbody></table><p class="note">A dash means no usable amount was logged. Sleep excludes unknown wake-up times. A ~ marks an estimated duration; overlaps count once.</p></section><section class="panel weights"><h2>Recent weights</h2><p>Recorded measurements from the last 30 days, up to 30 entries.</p><ul id="weights"></ul></section></div></main>'+footer(true)+'</body></html>';
+const css=chartCss+`
 .dashboard-head{margin-bottom:1.2rem}.dashboard-filters{display:grid;grid-template-columns:minmax(0,2fr) minmax(0,1fr) auto;grid-template-areas:"profile-label units-label ." "profile units refresh";gap:.25rem .65rem;align-items:end}.dashboard-filters label{font-size:.83rem;color:var(--muted)}.dashboard-filters label[for=profile]{grid-area:profile-label}.dashboard-filters label[for=unit]{grid-area:units-label}.dashboard-filters select{width:100%;min-width:0}.dashboard-filters #profile{grid-area:profile}.dashboard-filters #unit{grid-area:units}.dashboard-filters #refresh{grid-area:refresh}.dashboard-head [role=status]{color:var(--muted);margin:.5rem 0 0}.section-title{display:flex;align-items:baseline;justify-content:space-between;gap:.5rem;flex-wrap:wrap;margin:0 0 .6rem}.section-title h2,.section-title p{margin:0}#zone{color:var(--muted);font-size:.78rem;overflow-wrap:anywhere}
 .cards{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:.72rem;margin-bottom:1rem}.card{min-width:0}.card h3{font:700 .88rem system-ui,sans-serif;margin:.22rem 0 .45rem}.card strong{display:block;font:700 clamp(1.25rem,3.8vw,1.92rem)/1.05 Georgia,serif;letter-spacing:-.025em}.card strong.missing{color:var(--muted);font:650 1.1rem/1.1 system-ui,sans-serif;letter-spacing:0}.card p,.note,.history>p,.weights>p{font-size:.86rem;color:var(--muted);margin:.45rem 0}.card p:last-child{margin:0}.card .card-note{margin:.52rem 0 .22rem}.card .card-time{font-size:.78rem;color:var(--green-dark)}.tag{display:inline-flex;align-items:center;padding:.15rem .5rem;font-weight:700;font-size:.7rem;border-radius:99px;background:#e5eee4;color:#365d48}.card:nth-child(2) .tag{background:#f5eadd;color:#765334}.card:nth-child(3) .tag{background:#eae9f4;color:#514b70}.card:nth-child(4) .tag{background:#e5edf3;color:#315772}
 .history,.weights{margin-bottom:.85rem}.history table{width:100%;border-collapse:collapse;table-layout:fixed}.history th,.history td{padding:.58rem .25rem;border-bottom:1px solid var(--line);text-align:right;font-variant-numeric:tabular-nums}.history th:first-child,.history td:first-child{text-align:left;width:22%}.history th:nth-child(2){width:25%}.history th:last-child{width:23%}.history tbody th{font-weight:650}.history thead th{font-size:.78rem;color:var(--muted);font-weight:700}.history tbody td{font-size:.87rem;overflow-wrap:anywhere}.history .today{background:#edf3e9}.history .today th{padding-left:.42rem}.history meter{display:block;width:min(4rem,100%);height:.46rem;margin:.06rem 0 0 auto;accent-color:#548569}.note{margin-top:.8rem!important}.weights ul{padding:0;margin:.65rem 0 0;list-style:none}.weights li{padding:.45rem 0;border-top:1px solid var(--line);display:flex;justify-content:space-between;gap:.65rem;flex-wrap:wrap}.weights li span{color:var(--muted);font-size:.86rem}.sr{position:absolute;clip-path:inset(50%);width:1px;height:1px;overflow:hidden}
 @media(max-width:780px){.cards{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media(max-width:520px){.dashboard-filters{grid-template-columns:minmax(0,1fr) auto;grid-template-areas:"profile-label profile-label" "profile profile" "units-label ." "units refresh"}.cards{gap:.55rem}.card h3{font-size:.84rem}.card .card-time{font-size:.74rem}.history th,.history td{padding:.5rem .12rem}.history th:first-child{width:21%}.history td:last-child{font-size:.8rem}}
 `;
-const script=carePreferencesJs+`
+const script=carePreferencesJs+chartJs+`
 const $=x=>document.getElementById(x),select=$("profile");
 let generation=0,reportData;
 const unit=$("unit");
 unit.value=prefs.units()==="metric"?"metric":"us";
+const chart=makeCareChart({plot:$("chart-plot"),range:$("chart-range"),note:$("chart-note"),legend:$("chart-key"),buttons:[...document.querySelectorAll("[data-chart]")],unit:()=>unit.value});
 unit.addEventListener("change",()=>{prefs.saveUnits(unit.value);if(reportData)draw(reportData);});
 const get=async p=>{const r=await fetch(p,{cache:"no-store"});if(r.status===401){location.assign("/sign-in#dashboard");throw Error("Please sign in.");}const b=await r.json();if(!r.ok)throw Error(b.error||"Couldn’t load the dashboard.");return b;};
 function el(tag,text){const n=document.createElement(tag);if(text!=null)n.textContent=text;return n;}
@@ -138,7 +140,7 @@ function draw(b){
     row.append(name,milk,el("td",d.diapers?d.wet:"—"),el("td",d.diapers?d.soiled:"—"),el("td",d.sleepMinutes||d.completedSleep?mins(d.sleepMinutes)+(d.estimatedSleepMinutes?" + ~"+mins(d.estimatedSleepMinutes):""):d.estimatedSleepMinutes?"~"+mins(d.estimatedSleepMinutes):"—"));return row;
   }));
   $("weights").replaceChildren(...(b.weights.length?b.weights.map(w=>el("li",weightText(w.value,w.unit,unit.value)+" · "+time.format(new Date(w.at)))):[el("li","No weight entries in this period.")]));
-  $("report").hidden=false;
+  $("report").hidden=false;chart.set(b);
 }
 async function refresh(){
   const own=++generation,id=select.value;if(!id)return;reportData=null;
