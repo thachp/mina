@@ -1,0 +1,28 @@
+{
+  "name": "mina-caregiver-tracker",
+  "version": "0.1.0",
+  "description": "",
+  "scripts": {
+    "test": "node --test",
+    "check": "node --check src/index.js && node --check src/store.js",
+    "build": "cf build"
+  },
+  "license": "MIT",
+  "type": "module",
+  "dependencies": {
+    "@better-auth/mcp": "^1.7.31",
+    "@better-auth/oauth-provider": "^1.7.31",
+    "@modelcontextprotocol/server": "^2.6.0",
+    "better-auth": "^1.7.31",
+    "kysely-d1": "^0.4.0",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@cloudflare/vite-plugin": "^2.2.2",
+    "cf": "^1.3.0",
+    "esbuild": "^0.28.2",
+    "miniflare": "^5.20261217.1",
+    "vite": "^8.4.5"
+  },
+  "private": true
+}

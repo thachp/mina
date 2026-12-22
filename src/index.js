@@ -1,0 +1,118 @@
+import {betterAuth} from "better-auth";
+import {jwt} from "better-auth/plugins";
+import {mcp,requireMcpAuth} from "@better-auth/mcp";
+import {oauthProviderAuthServerMetadata} from "@better-auth/oauth-provider";
+import {createMcpHandler,McpServer} from "@modelcontextprotocol/server";
+import {D1Dialect} from "kysely-d1";
+import {ZodError} from "zod";
+import {tracker,eventInput,queryInput,Failure} from "./store.js";
+
+const scope="mcp:access";
+const json=(body,status=200)=>Response.json(body,{status,headers:{"Cache-Control":"no-store"}});
+const pageHeaders={"Content-Type":"text/html; charset=utf-8","Cache-Control":"no-store","Referrer-Policy":"no-referrer","X-Content-Type-Options":"nosniff","Content-Security-Policy":"default-src 'none'; script-src 'self'; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"};
+function originOf(env){
+  const url=new URL(env.BASE_URL);
+  if(url.href!==url.origin+"/" || (url.protocol!=="https:" && !(url.protocol==="http:"&&["localhost","127.0.0.1"].includes(url.hostname)))) throw Error("Invalid base URL");
+  return url.origin;
+}
+export function authOptions(env){
+  const origin=originOf(env);
+  if(!env.BETTER_AUTH_SECRET || env.BETTER_AUTH_SECRET.length<32) throw Error("Missing auth secret");
+  return {
+    baseURL:origin, secret:env.BETTER_AUTH_SECRET, trustedOrigins:[origin],
+    database:{dialect:new D1Dialect({database:env.DB}),type:"sqlite",transaction:false},
+    disabledPaths:["/token"],
+    emailAndPassword:{enabled:true,minPasswordLength:12},
+    rateLimit:{enabled:true,storage:"database",window:60,max:120},
+    plugins:[jwt({disableSettingJwtHeader:true}),mcp({
+      loginPage:"/sign-in",consentPage:"/consent",resource:origin+"/mcp",
+      scopes:["openid","offline_access",scope],
+      allowDynamicClientRegistration:env.ALLOW_DCR==="true",
+      allowUnauthenticatedClientRegistration:env.ALLOW_DCR==="true",
+      clientRegistrationDefaultScopes:[scope],
+      refreshTokenReuseInterval:0,
+    })]
+  };
+}
+function errorReply(e){
+  if(e instanceof Failure) return json({error:e.message},e.status);
+  if(e instanceof ZodError) return json({error:"Invalid input",fields:e.issues.map(x=>({path:x.path,message:x.message}))},400);
+  return json({error:"Request failed"},500);
+}
+function toolResult(work){
+  return work.then(value=>({content:[{type:"text",text:JSON.stringify(value)}]})).catch(e=>({isError:true,content:[{type:"text",text:e instanceof Failure?e.message:e instanceof ZodError?"Invalid event or date range":"Request failed"}]}));
+}
+function handlerFor(db,actor){
+  const t=tracker(db,actor);
+  return createMcpHandler(()=>{
+    const server=new McpServer({name:"Caregiver tracker",version:"0.1.0"});
+    server.registerTool("list_children",{description:"List profiles available to the signed-in caregiver.",annotations:{readOnlyHint:true,openWorldHint:false}},()=>toolResult(t.list()));
+    server.registerTool("log_event",{description:"Log one explicitly requested caregiver event. Do not infer missing or uncertain amounts. Reuse the same UUID idempotency key for retries.",inputSchema:eventInput,annotations:{readOnlyHint:false,destructiveHint:false,idempotentHint:true,openWorldHint:false}},x=>toolResult(t.log(x)));
+    server.registerTool("query_events",{description:"Read events in a bounded inclusive-start, exclusive-end time range. Use the profile timezone for local days and follow cursors for totals. Separate estimated and unknown amounts from measured consumption. No entries means nothing was logged.",inputSchema:queryInput,annotations:{readOnlyHint:true,openWorldHint:false}},x=>toolResult(t.query(x)));
+    return server;
+  },{legacy:"stateless"});
+}
+
+const form=(name,body)=>new Response('<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>'+name+'</title><h1>'+name+'</h1>'+body+'<p id="status" role="status"></p><script src="/ui.js" defer></script></html>',{headers:pageHeaders});
+const htmlLogin='<form id="login"><label>Email <input name="email" type="email" required></label><br><label>Password <input name="password" type="password" required minlength="12"></label><br><button>Sign in</button></form><p><a href="/setup">Set up a caregiver account</a></p>';
+const htmlSetup='<form id="setup"><label>Name <input name="name" required></label><br><label>Email <input name="email" type="email" required></label><br><label>Password <input name="password" type="password" required minlength="12"></label><br><label>Setup code <input name="setupCode" type="password" required></label><br><button>Create account</button></form>';
+const htmlManage='<p>Share your Account ID with the profile owner so they can invite you.</p><pre id="state"></pre><form id="child"><h2>New profile</h2><label>Profile label <input name="label" required maxlength="60"></label><br><label>Time zone <input name="timezone" value="America/Los_Angeles" required></label><br><button>Create profile</button></form><form id="invite"><h2>Invite caregiver</h2><label>Profile ID <input name="childId" required></label><br><label>Caregiver account ID <input name="accountId" required></label><br><button>Generate private invite code</button></form><form id="accept"><h2>Accept invite</h2><label>Invite code <input name="code" required></label><br><button>Accept</button></form><form id="revoke"><h2>Remove caregiver</h2><label>Profile ID <input name="childId" required></label><br><label>Caregiver account ID <input name="accountId" required></label><br><button>Revoke access</button></form>';
+const ui=`
+const status=document.querySelector("#status");
+const call=async(path,data)=>{const r=await fetch(path,data===undefined?{}:{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(data)});const b=await r.json();if(!r.ok)throw Error(b.error||b.message||"Request failed");return b;};
+const refresh=async()=>{const el=document.querySelector("#state");if(el){const b=await call("/manage/me");el.textContent="Your account ID: "+b.accountId+"\\n"+b.children.map(c=>c.label+" ("+c.role+"): "+c.id).join("\\n");}};
+const bind=(id,fn)=>document.getElementById(id)?.addEventListener("submit",async e=>{e.preventDefault();try{await fn(Object.fromEntries(new FormData(e.target)),e.submitter);await refresh();}catch(err){status.textContent=err.message;}});
+const oauth_query=location.search.slice(1);
+bind("login",async d=>{const b=await call("/api/auth/sign-in/email",{...d,...(oauth_query?{oauth_query}:{})});location.assign(b.url||"/manage");});
+bind("setup",async d=>{await call("/signup",d);location.assign("/manage");});
+bind("consent",async (_,button)=>{const b=await call("/api/auth/oauth2/consent",{accept:button.value==="yes",oauth_query});if(!b.url)throw Error("No authorization redirect");location.assign(b.url);});
+bind("child",async d=>{await call("/manage/children",d);status.textContent="Profile created";});
+bind("invite",async ({childId,...d})=>{const b=await call("/manage/children/"+encodeURIComponent(childId)+"/invite",d);status.textContent="Share this code privately: "+b.code;});
+bind("accept",async d=>{await call("/manage/accept",d);status.textContent="Invite accepted";});
+bind("revoke",async ({childId,...d})=>{await call("/manage/children/"+encodeURIComponent(childId)+"/revoke",d);status.textContent="Access revoked";});
+refresh().catch(e=>{status.textContent=e.message;});
+`;
+export default {async fetch(request,env){
+  try {
+    const url=new URL(request.url), origin=originOf(env), path=url.pathname;
+    if(url.origin!==origin) return json({error:"Unknown host"},404);
+    const auth=betterAuth(authOptions(env)), resource=origin+"/mcp";
+    if(path==="/.well-known/oauth-authorization-server/api/auth") return oauthProviderAuthServerMetadata(auth)(request);
+    if(path==="/.well-known/oauth-protected-resource/mcp"){
+      return json({resource,authorization_servers:[origin+"/api/auth"],scopes_supported:[scope],bearer_methods_supported:["header"]});
+    }
+    if(path==="/mcp"){
+      if(request.headers.has("Origin")&&request.headers.get("Origin")!==origin) return json({error:"Origin denied"},403);
+      if(request.method!=="POST") return new Response(null,{status:405,headers:{Allow:"POST"}});
+      return await requireMcpAuth(auth,(req,claims)=>typeof claims.sub==="string"
+        ?handlerFor(env.DB,claims.sub).fetch(req):json({error:"Unknown account"},401),{resource,requiredScopes:[scope]})(request);
+    }
+    if(path==="/api/auth/sign-up/email") return json({error:"Use account setup"},404);
+    if(path.startsWith("/api/auth/")) return await auth.handler(request);
+    if(request.method==="GET"){
+      if(path==="/ui.js") return new Response(ui,{headers:{"Content-Type":"text/javascript; charset=utf-8","Cache-Control":"no-store","X-Content-Type-Options":"nosniff"}});
+      if(path==="/"||path==="/sign-in") return form("Caregiver sign-in",htmlLogin);
+      if(path==="/setup") return form("Private account setup",htmlSetup);
+      if(path==="/consent") return form("Connect an MCP client",'<p>Allow the client that started this request to read and log events for your shared profiles. Only allow a connection you just initiated.</p><form id="consent"><button value="yes">Allow</button><button value="no">Deny</button></form>');
+      if(path==="/manage") return form("Manage caregiver access",htmlManage);
+    }
+    if(request.method==="POST"&&request.headers.get("Origin")!==origin) return json({error:"Origin denied"},403);
+    if(path==="/signup"&&request.method==="POST"){
+      const {setupCode,email,password,name}=await request.json();
+      if(!env.SETUP_CODE || env.SETUP_CODE.length<32 || setupCode!==env.SETUP_CODE) return json({error:"Invalid setup code"},403);
+      return await auth.handler(new Request(origin+"/api/auth/sign-up/email",{method:"POST",headers:{"content-type":"application/json",origin},body:JSON.stringify({email,password,name})}));
+    }
+    if(!path.startsWith("/manage/")) return json({error:"Not found"},404);
+    const session=await auth.api.getSession({headers:request.headers});
+    if(!session) return json({error:"Sign in first"},401);
+    const t=tracker(env.DB,session.user.id);
+    if(request.method==="GET"&&path==="/manage/me") return json({accountId:session.user.id,children:await t.list()});
+    if(request.method!=="POST") return json({error:"Method not allowed"},405);
+    const payload=await request.json();
+    if(path==="/manage/children") return json(await t.create(payload),201);
+    if(path==="/manage/accept") return json(await t.accept(payload));
+    const match=path.match(/^\/manage\/children\/([\da-f-]{36})\/(invite|revoke)$/i);
+    if(match) return json(await t[match[2]](match[1],payload));
+    return json({error:"Not found"},404);
+  } catch(e){return errorReply(e);}
+}};

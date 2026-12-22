@@ -1,0 +1,17 @@
+import { bindings, defineConfig, defineWorker } from "cf/config";
+
+const origin = process.env.MINA_STAGING_ORIGIN;
+const databaseId = process.env.MINA_STAGING_DATABASE_ID;
+export default defineConfig({
+  worker: defineWorker({
+    name: "mina-caregiver-staging",
+    entrypoint: "./src/index.js",
+    compatibilityDate: "2026-12-17",
+    compatibilityFlags: ["nodejs_compat"],
+    env: {
+      BASE_URL: bindings.text(origin ?? "http://localhost:8787"),
+      ALLOW_DCR: bindings.text(process.env.MINA_ALLOW_DCR === "true" ? "true" : "false"),
+      DB: bindings.d1({ name: "mina-caregiver-staging", ...(databaseId ? { id: databaseId } : {}) }),
+    },
+  }),
+});

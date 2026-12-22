@@ -1,0 +1,102 @@
+import {test} from "node:test";
+import assert from "node:assert/strict";
+import {readFile} from "node:fs/promises";
+import {build} from "esbuild";
+import {Miniflare,convertV4MiniflareOptions} from "miniflare";
+import {randomUUID,randomBytes,createHash} from "node:crypto";
+const base="http://localhost:8787";
+const setup=randomBytes(24).toString("hex");
+test("Cloudflare Worker: OAuth and MCP caregiver lifecycle",async()=>{
+  const {outputFiles}=await build({entryPoints:["src/index.js"],bundle:true,format:"esm",platform:"neutral",mainFields:["module","main"],external:["node:*","cloudflare:*"],write:false});
+  const mf=new Miniflare(convertV4MiniflareOptions({modules:true,script:outputFiles[0].text,d1Databases:["DB"],compatibilityDate:"2026-12-17",compatibilityFlags:["nodejs_compat"],bindings:{BASE_URL:base,BETTER_AUTH_SECRET:randomBytes(32).toString("hex"),SETUP_CODE:setup,ALLOW_DCR:"true"}}));
+  try{
+    const db=await mf.getD1Database("DB");
+    for(const file of ["0001_auth.sql","0002_events.sql"]){
+      const sql=await readFile(new URL("../migrations/"+file,import.meta.url),"utf8");
+      for(const stmt of sql.trim().split(/;\s*(?=create |$)/i).filter(x=>x.trim())) await db.prepare(stmt).run();
+    }
+    const fetch=(path,init)=>mf.dispatchFetch(base+path,{redirect:"manual",...init});
+    const post=(path,body,cookie)=>fetch(path,{method:"POST",headers:{"content-type":"application/json",origin:base,...(cookie?{cookie}:{})},body:JSON.stringify(body)});
+    const check=async(r,status)=>{const b=await r.json();assert.equal(r.status,status,JSON.stringify(b));return b;};
+    async function signup(name){
+      const body={setupCode:setup,name,email:name+"@example.test",password:randomBytes(18).toString("hex")};
+      const r=await post("/signup",body);
+      const cookie=r.headers.getSetCookie().map(x=>x.split(";")[0]).join("; ");
+      const b=await check(r,200);
+      assert.ok(cookie.includes("session_token"));
+      return {id:b.user.id,cookie,body};
+    }
+    const [owner,caregiver,outsider]=await Promise.all(["owner","caregiver","outside"].map(signup));
+    const {childId}=await check(await post("/manage/children",{label:"Synthetic baby",timezone:"America/Los_Angeles"},owner.cookie),201);
+    const {code}=await check(await post("/manage/children/"+childId+"/invite",{accountId:caregiver.id},owner.cookie),200);
+    await check(await post("/manage/accept",{code},outsider.cookie),403);
+    await check(await post("/manage/accept",{code},caregiver.cookie),200);
+    await check(await post("/manage/accept",{code},caregiver.cookie),403);
+    await check(await post("/manage/children/"+childId+"/invite",{accountId:outsider.id},caregiver.cookie),403);
+    const discovery=await check(await fetch("/.well-known/oauth-authorization-server/api/auth"),200);
+    const protectedDoc=await check(await fetch("/.well-known/oauth-protected-resource/mcp"),200);
+    assert.deepEqual(protectedDoc.authorization_servers,[discovery.issuer]);
+    const register=new URL(discovery.registration_endpoint).pathname;
+    const redirectUri="https://client.example.test/callback";
+    const client=await check(await post(register,{client_name:"Synthetic test client",redirect_uris:[redirectUri],token_endpoint_auth_method:"none",grant_types:["authorization_code"],response_types:["code"],scope:"mcp:access"}),201);
+    async function tokenFor(user){
+      const verifier=randomBytes(32).toString("base64url");
+      const challenge=createHash("sha256").update(verifier).digest("base64url");
+      const params=new URLSearchParams({client_id:client.client_id,response_type:"code",redirect_uri:redirectUri,scope:"mcp:access",resource:base+"/mcp",code_challenge:challenge,code_challenge_method:"S256",state:randomUUID()});
+      const authorization=new URL(discovery.authorization_endpoint).pathname+"?"+params;
+      const before=await fetch(authorization);
+      assert.equal(before.status,302,await before.clone().text());
+      const login=new URL(before.headers.get("location"),base);
+      assert.equal(login.pathname,"/sign-in");
+      const signedIn=await post("/api/auth/sign-in/email",{email:user.body.email,password:user.body.password,oauth_query:login.search.slice(1)});
+      const loginBody=await check(signedIn,200);
+      assert.ok(loginBody.url,JSON.stringify(loginBody));
+      const updated=signedIn.headers.getSetCookie().map(x=>x.split(";")[0]).join("; ");
+      const a=await fetch(authorization,{headers:{cookie:updated}});
+      assert.equal(a.status,302,await a.clone().text());
+      const consent=new URL(a.headers.get("location"),base);
+      assert.equal(consent.pathname,"/consent");
+      const c=await check(await post("/api/auth/oauth2/consent",{accept:true,oauth_query:consent.search.slice(1)},updated),200);
+      const callback=new URL(c.url);
+      assert.equal(callback.searchParams.get("state"),params.get("state"));
+      const code=callback.searchParams.get("code");assert.ok(code,callback.href);
+      const r=await fetch(new URL(discovery.token_endpoint).pathname,{method:"POST",body:new URLSearchParams({grant_type:"authorization_code",client_id:client.client_id,redirect_uri:redirectUri,code,code_verifier:verifier,resource:base+"/mcp"})});
+      return (await check(r,200)).access_token;
+    }
+    const ownerToken=await tokenFor(owner), caregiverToken=await tokenFor(caregiver), outsiderToken=await tokenFor(outsider);
+    async function rpc(token,method,params){
+      return fetch("/mcp",{method:"POST",headers:{"content-type":"application/json",accept:"application/json, text/event-stream","mcp-protocol-version":"2025-11-25",...(token?{authorization:"Bearer "+token}:{})},body:JSON.stringify({jsonrpc:"2.0",id:1,method,params})});
+    }
+    assert.equal((await rpc(null,"tools/list")).status,401);
+    async function tool(token,name,args){
+      const r=await rpc(token,"tools/call",{name,arguments:args});
+      const body=await r.text();
+      assert.equal(r.status,200,body);
+      return JSON.parse(body.startsWith("event:")||body.startsWith("data:")?body.split("\n").find(x=>x.startsWith("data: ")).slice(6):body).result;
+    }
+    const list=await rpc(ownerToken,"tools/list");const listed=await list.text();assert.equal(list.status,200,listed);assert.match(listed,/query_events/);
+    const time="2026-12-19T19:00:00Z";
+    const ev={childId,idempotencyKey:randomUUID(),event:{kind:"feeding",occurredAt:time,details:{offeredMl:90,consumedMl:55,certainty:"measured"}}};
+    const first=await tool(caregiverToken,"log_event",ev);
+    assert.notEqual(first.isError,true,JSON.stringify(first));
+    assert.deepEqual(await tool(caregiverToken,"log_event",ev),first);
+    assert.equal((await tool(caregiverToken,"log_event",{...ev,event:{...ev.event,details:{...ev.event.details,consumedMl:60}}})).isError,true);
+    const q={childId,from:"2026-12-19T08:00:00Z",to:"2026-12-20T08:00:00Z",kind:"feeding"};
+    assert.equal((await tool(outsiderToken,"query_events",q)).isError,true);
+    const report=JSON.parse((await tool(ownerToken,"query_events",q)).content[0].text);
+    assert.equal(report.events.length,1);
+    assert.equal(report.events[0].details.consumedMl,55);
+    assert.equal(report.events[0].details.offeredMl,90);
+    assert.equal(report.events[0].recordedBy,caregiver.id);
+    for(const [kind,details] of [["diaper",{type:"both"}],["sleep",{endedAt:"2026-12-19T20:00:00Z"}],["weight",{value:3.5,unit:"kg"}],["observation",{note:"Synthetic observation"}]]){
+      assert.notEqual((await tool(ownerToken,"log_event",{childId,idempotencyKey:randomUUID(),event:{kind,occurredAt:time,details}})).isError,true,kind);
+    }
+    const p=JSON.parse((await tool(ownerToken,"query_events",{...q,kind:undefined,limit:2})).content[0].text);
+    assert.equal(p.events.length,2);
+    assert.ok(p.nextCursor);
+    assert.equal(JSON.parse((await tool(ownerToken,"query_events",{...q,kind:undefined,cursor:p.nextCursor})).content[0].text).events.length,3);
+    await check(await post("/manage/children/"+childId+"/revoke",{accountId:caregiver.id},owner.cookie),200);
+    assert.equal((await tool(caregiverToken,"query_events",q)).isError,true);
+    assert.equal((await tool(caregiverToken,"log_event",ev)).isError,true);
+  } finally{await mf.dispose();}
+});
