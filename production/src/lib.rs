@@ -1,6 +1,9 @@
 //! Portable caregiver-data core. No network listener, auth-provider credentials, or public routes.
 use chrono::{DateTime, Duration, Utc};
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+
+pub mod gateway;
 use sqlx::{PgPool, Postgres, Transaction, types::Json};
 use uuid::Uuid;
 
@@ -24,7 +27,7 @@ pub struct AccountId(Uuid);
 #[derive(Clone)]
 pub struct CaregiverStore(PgPool);
 
-#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, JsonSchema, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum Certainty {
     Measured,
@@ -32,7 +35,7 @@ pub enum Certainty {
     Unknown,
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, JsonSchema, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum Diaper {
     Wet,
@@ -40,7 +43,7 @@ pub enum Diaper {
     Both,
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, JsonSchema, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum MassUnit {
     Kg,
@@ -48,7 +51,7 @@ pub enum MassUnit {
     Oz,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema, PartialEq)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Event {
     Feeding {
@@ -119,10 +122,17 @@ pub struct LoggedEvent {
     pub event: Event,
 }
 
-#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, JsonSchema)]
 pub struct Cursor {
     pub occurred_at: DateTime<Utc>,
     pub id: Uuid,
+}
+
+#[derive(Debug, Serialize, sqlx::FromRow)]
+pub struct Profile {
+    pub id: Uuid,
+    pub label: String,
+    pub role: String,
 }
 
 #[derive(Debug, Serialize)]
@@ -175,6 +185,32 @@ impl CaregiverStore {
         .fetch_one(&self.0)
         .await?;
         Ok(AccountId(id))
+    }
+
+    /// Resolve an already enrolled identity; an access token cannot provision an account.
+    pub async fn find_verified_identity(
+        &self,
+        issuer: &str,
+        subject: &str,
+    ) -> Result<Option<AccountId>, Error> {
+        Ok(sqlx::query_scalar::<_, Uuid>(
+            "SELECT id FROM caregiver_account WHERE issuer=$1 AND subject=$2",
+        )
+        .bind(issuer)
+        .bind(subject)
+        .fetch_optional(&self.0)
+        .await?
+        .map(AccountId))
+    }
+
+    pub async fn list_profiles(&self, actor: AccountId) -> Result<Vec<Profile>, Error> {
+        Ok(sqlx::query_as(
+            "SELECT p.id,p.label,m.role FROM child_profile p
+           JOIN profile_membership m ON m.profile_id=p.id WHERE m.account_id=$1 ORDER BY p.id",
+        )
+        .bind(actor.0)
+        .fetch_all(&self.0)
+        .await?)
     }
 
     pub async fn create_profile(&self, owner: AccountId, label: &str) -> Result<Uuid, Error> {
