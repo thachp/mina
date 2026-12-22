@@ -25,9 +25,9 @@ test("Browser passkeys: private enrollment, separate sharing, and MCP consent",{
   let browser;
   try{
     const db=await mf.getD1Database("DB");
-    for(const file of ["0001_auth.sql","0002_events.sql","0003_account_enrollment.sql"]){
+    for(const file of ["0001_auth.sql","0002_events.sql","0003_account_enrollment.sql","0004_email_enrollment.sql"]){
       const sql=await readFile(new URL("../migrations/"+file,import.meta.url),"utf8");
-      for(const stmt of sql.trim().split(/;\s*(?=create |$)/i).filter(x=>x.trim())) await db.prepare(stmt).run();
+      for(const stmt of sql.trim().split(/;\s*(?=create |alter |$)/i).filter(x=>x.trim())) await db.prepare(stmt).run();
     }
     browser=await chromium.launch({executablePath:chrome,headless:true});
     const context=await browser.newContext();

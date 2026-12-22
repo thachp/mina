@@ -13,9 +13,9 @@ test("Cloudflare Worker: OAuth and MCP caregiver lifecycle",async()=>{
   const mf=new Miniflare(convertV4MiniflareOptions({modules:true,script:outputFiles[0].text,d1Databases:["DB"],compatibilityDate:"2026-12-17",compatibilityFlags:["nodejs_compat"],bindings:{BASE_URL:base,BETTER_AUTH_SECRET:randomBytes(32).toString("hex"),SETUP_CODE:setup,ALLOW_DCR:"true",MCP_PUBLIC_ORIGIN:branded,MCP_API_ORIGIN:api,ALLOWED_MCP_CALLBACKS:"https://client.example.test/callback"}}));
   try{
     const db=await mf.getD1Database("DB");
-    for(const file of ["0001_auth.sql","0002_events.sql","0003_account_enrollment.sql"]){
+    for(const file of ["0001_auth.sql","0002_events.sql","0003_account_enrollment.sql","0004_email_enrollment.sql"]){
       const sql=await readFile(new URL("../migrations/"+file,import.meta.url),"utf8");
-      for(const stmt of sql.trim().split(/;\s*(?=create |$)/i).filter(x=>x.trim())) await db.prepare(stmt).run();
+      for(const stmt of sql.trim().split(/;\s*(?=create |alter |$)/i).filter(x=>x.trim())) await db.prepare(stmt).run();
     }
     const fetch=(path,init)=>mf.dispatchFetch(base+path,{redirect:"manual",...init});
     const post=(path,body,cookie,testIp)=>fetch(path,{method:"POST",headers:{"content-type":"application/json",origin:base,...(cookie?{cookie}:{}),...(testIp?{"x-forwarded-for":testIp}:{})},body:JSON.stringify(body)});

@@ -1,6 +1,7 @@
 import {betterAuth} from "better-auth";
 import {passkey} from "@better-auth/passkey";
 import {enrollment} from "./enrollment.ts";
+import {emailInvite,emailRecipient,type EmailInviteEnv} from "./email-invite.ts";
 import {jwt} from "better-auth/plugins";
 import {mcp,requireMcpAuth} from "@better-auth/mcp";
 import {oauthProviderAuthServerMetadata} from "@better-auth/oauth-provider";
@@ -9,7 +10,7 @@ import {D1Dialect} from "kysely-d1";
 import {ZodError} from "zod";
 import {tracker,eventInput,queryInput,Failure} from "./store.ts";
 
-interface Env {
+interface Env extends EmailInviteEnv {
   DB: D1Database; BASE_URL: string; BETTER_AUTH_SECRET: string; SETUP_CODE?: string; ALLOW_DCR?: string; ALLOWED_MCP_CALLBACKS?: string; MCP_PUBLIC_ORIGIN?: string; MCP_API_ORIGIN?: string;
 }
 const scope="mcp:access";
@@ -167,6 +168,13 @@ bind("passkey-login",async ()=>{
   if(oauth_query&&!b.url) throw Error("Start the MCP connection again.");
   location.assign(b.url||"/manage");
 });
+bind("email-invite",async ()=>{
+  const button=document.querySelector("#email-invite button");
+  if(button?.disabled)return;
+  if(button)button.disabled=true;
+  try{await call("/manage/enrollment/email",{});status.textContent="Cloudflare accepted the invitation email. Profile access is still separate.";}
+  finally{if(button)button.disabled=false;}
+});
 bind("enrollment",async ()=>{
   const b=await call("/manage/enrollment",{});
   const link=document.createElement("a");
@@ -265,7 +273,9 @@ export default {async fetch(request: Request,env: Env){
       if(path==="/manage"){
         const session=await auth.api.getSession({headers:request.headers});
         if(!session)return new Response(null,{status:302,headers:{"Cache-Control":"no-store",Location:"/sign-in"}});
-        return page("Manage caregiver access",htmlManage);
+        const recipient=actionOrigin===web?emailRecipient(env,session.user.id):null;
+        const emailForm=recipient?'<section><h2>Email an account invitation</h2><p>To: '+recipient+'. This only sends a one-time test account link, not profile access.</p><form id="email-invite"><button>Send email invite</button></form></section>':"";
+        return page("Manage caregiver access",emailForm+htmlManage);
       }
     }
     if(request.method==="POST"&&request.headers.get("Origin")!==actionOrigin) return json({error:"Origin denied"},403);
@@ -282,6 +292,10 @@ export default {async fetch(request: Request,env: Env){
     if(request.method!=="POST") return json({error:"Method not allowed"},405);
     const payload=await request.json();
     if(path==="/manage/enrollment") return json(await enrollment(env.DB).issue(session.user.id),201);
+    if(path==="/manage/enrollment/email"){
+      if(actionOrigin!==web||!payload||Object.keys(payload).length) return json({error:"Use the branded manage page to send invites"},400);
+      return json(await emailInvite(env,session.user.id,web),202);
+    }
     if(path==="/manage/children") return json(await t.create(payload),201);
     if(path==="/manage/accept") return json(await t.accept(payload));
     const match=path.match(/^\/manage\/children\/([\da-f-]{36})\/(invite|revoke)$/i);
