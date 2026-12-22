@@ -150,10 +150,31 @@ an inclusive range of up to 31 local calendar days, and US or metric units.
 Review daily feedings (measured, estimated, unknown), diaper counts and completed
 sleep (known and estimated, without guessing wake-up times), plus dated weight
 and length measurements. Today is marked partial; missing entries aren't zero.
-Reports do not include photos or free-text notes. Access requires a signed-in
+Reports do not include photos; observation notes are included only if explicitly selected. Access requires a signed-in
 active member, regardless of web-only or MCP mode. No new sharing grants are made.
 
 Use **Print / Save PDF** in the browser, then **Email report** to open a generic
-email draft. Choose the recipient and attach the reviewed PDF manually. Mina
-does not transmit care records by email, and saved or emailed copies are outside
+email draft, or use the secure link workflow below. Choose the recipient and attach the reviewed PDF manually. Mina
+does not attach care records automatically, and saved or emailed copies are outside
 Mina's access controls.
+
+### Secure pediatrician report links
+
+Reports is a main navigation item at `/reports`. The report includes the daily
+summaries, growth measurements, and individual care events for the selected
+period (including sleep crossing the start of the period). Observation notes
+are opt-in; photos, account identifiers and revision history are excluded.
+Current caregivers can explicitly review the snapshot and send a link to a
+named recipient address. A report revision check prevents sending changed care
+data without another review. The email contains no care records. The recipient
+requests a second verification link sent only to the same mailbox and clicks
+View report; no Mina account or passkey is necessary. That proof is single-use,
+valid for 15 minutes, and bounded by attempt limits. The original link expires
+in seven days; a new verification link may be requested up to three times.
+Report links cannot query the profile or change care data. The owner can view
+and revoke all active links for the profile, caregivers only their own.
+Removing a caregiver, archiving or deleting a profile removes affected links.
+Snapshots and recipient addresses are encrypted, with expired copies cleaned
+up on later report-link operations. Saved/printed copies cannot be recalled.
+Email sending shares the existing application-wide and per-actor/address rate
+limits. Tests use synthetic recipients and an in-memory email sink.

@@ -13,7 +13,7 @@ test("Printable pediatrician report uses browser session, exact profile membersh
   let browser;
   try{
     const db=await mf.getD1Database("DB");
-    for(const file of ["0001_auth.sql","0002_events.sql","0003_account_enrollment.sql","0004_email_enrollment.sql","0005_web_only_profiles.sql","0006_profile_mcp_read_access.sql","0007_archived_profiles.sql","0008_care_entry_photos.sql","0009_backup_passkey_proof.sql","0010_event_revisions.sql","0011_profile_deletion.sql","0012_shared_sleep_timers.sql","0013_sleep_timer_recovery.sql","0015_profile_email_invites.sql"]){
+    for(const file of ["0001_auth.sql","0002_events.sql","0003_account_enrollment.sql","0004_email_enrollment.sql","0005_web_only_profiles.sql","0006_profile_mcp_read_access.sql","0007_archived_profiles.sql","0008_care_entry_photos.sql","0009_backup_passkey_proof.sql","0010_event_revisions.sql","0011_profile_deletion.sql","0012_shared_sleep_timers.sql","0013_sleep_timer_recovery.sql","0015_profile_email_invites.sql","0016_report_shares.sql"]){
       const sql=await readFile(new URL("../migrations/"+file,import.meta.url),"utf8");
       for(const stmt of sql.trim().split(/;\s*(?=create |alter |$)/i).filter(x=>x.trim()))await db.prepare(stmt).run();
     }
@@ -45,6 +45,7 @@ test("Printable pediatrician report uses browser session, exact profile membersh
     const get=(path,user)=>mf.dispatchFetch(branded+path,{redirect:"manual",headers:user?{cookie:user.cookie}:{}});
     const path="/dashboard/data?report=1&profile="+id+"&from=2020-11-01&to=2020-11-02";
     assert.equal((await get(path)).status,401);
+    const signedOut=await get("/reports");assert.equal(signedOut.status,302);assert.equal(signedOut.headers.get("Location"),"/sign-in#reports");
     assert.equal((await get(path,outsider)).status,404);
     assert.equal((await get(path.replace(id,archivedId),owner)).status,404);
     assert.equal((await get(path.replace(id,privateId),owner)).status,200);
@@ -59,10 +60,11 @@ test("Printable pediatrician report uses browser session, exact profile membersh
     assert.deepEqual([r.days[0].measured,r.days[0].measuredMl,r.days[0].estimatedMl,r.days[0].unknown],[1,0,60,1]);
     assert.deepEqual([r.days[0].diapers,r.days[0].wet,r.days[0].soiled],[1,1,1]);
     assert.equal(r.days[1].feeds,0);
+    assert.equal(r.timeline.length,10);assert.equal((await (await get(path+"&notes=1",owner)).json()).timeline.length,11);
     assert.equal(r.weights.length,1);assert.equal(r.lengths[0].source,"clinic");
     assert.ok(!JSON.stringify(r).includes("private note"));
     assert.deepEqual(await (await get(path,owner)).json().then(({asOf,...b})=>b),(({asOf,...b})=>b)(r));
-    assert.match(await (await get("/dashboard",owner)).text(),/Pediatrician report/);
+    assert.match(await (await get("/dashboard",owner)).text(),/href="\/reports"/);
     await db.prepare("DELETE FROM membership WHERE child_id=? AND actor_id=?").bind(id,caregiver.id).run();
     assert.equal((await get(path,caregiver)).status,404);
 
@@ -79,12 +81,15 @@ test("Printable pediatrician report uses browser session, exact profile membersh
         await route.fulfill({status:resp.status,headers,body:Buffer.from(await resp.arrayBuffer())});
       });
       await page.goto(branded+"/dashboard");
-      await page.getByRole("link",{name:"Pediatrician report"}).click();
+      await page.getByRole("link",{name:"Reports",exact:true}).click();
       await page.getByLabel("Care profile").selectOption(id);
       await page.getByLabel("From").fill("2020-11-01");await page.getByLabel("Through").fill("2020-11-02");
       await page.getByRole("button",{name:"Generate report"}).click();
       await page.getByRole("heading",{name:"Synthetic report · Care summary"}).waitFor();
+      assert.equal(await page.locator('nav [aria-current="page"]').textContent(),"Reports");
       assert.match(await page.locator("#feeding").textContent(),/0 fl oz/);
+      assert.match(await page.locator("#care-timeline").textContent(),/Feeding: 0 fl oz drank/);
+      assert.doesNotMatch(await page.locator("#care-timeline").textContent(),/private note/);
       assert.match(await page.locator("#weights").textContent(),/6.7 lb/);
       assert.match(await page.locator("#lengths").textContent(),/20 in · Clinic/);
       const email=await page.getByRole("link",{name:"Email report"}).getAttribute("href");

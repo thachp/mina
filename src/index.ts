@@ -17,6 +17,7 @@ import {tracker,eventInput,editInput,mcpEventInput,photoInput,queryInput,profile
 import {footer,heading,navigation,shellStyle,styleRoute,navScriptRoute,navScript} from "./shell.ts";
 import {dashboard,careSummaryInput,getCareSummary} from "./dashboard.ts";
 import {careLog} from "./care-log.ts";
+import {sharedReportRoute} from "./report-shares.ts";
 
 interface Env extends EmailInviteEnv, ProfileEmailEnv {
   DB: D1Database; BASE_URL: string; BETTER_AUTH_SECRET: string; SETUP_CODE?: string; ALLOW_DCR?: string; ALLOWED_MCP_CALLBACKS?: string; MCP_PUBLIC_ORIGIN?: string; MCP_API_ORIGIN?: string;
@@ -243,6 +244,7 @@ const oauth_query=requestedManage||requestedInvite?"":location.search.slice(1);
 const signInReturn=(()=>{
   if(location.pathname!=="/sign-in"||oauth_query)return "/manage";
   if(location.hash==="#dashboard")return "/dashboard";
+  if(location.hash==="#reports")return "/reports";
   if(location.hash==="#log")return "/log";
   if(location.hash==="#archived-profiles")return "/manage"+location.hash;
   const p=new URLSearchParams(location.hash.slice(1));
@@ -463,9 +465,13 @@ export default {async fetch(request: Request,env: Env){
     let browserAuth:ReturnType<typeof buildBrowserAuth>|undefined;
     const auth=()=>actionOrigin===origin?oauth():browserAuth??=buildBrowserAuth();
     const page=(title:string,body:string,manage=false)=>form(title,body,web,actionOrigin===origin?"":origin,manage);
-    if(["/dashboard","/dashboard.css","/dashboard.js","/dashboard/profiles","/dashboard/data"].includes(path)){
+    if(["/dashboard","/reports","/dashboard.css","/dashboard.js","/dashboard/profiles","/dashboard/data"].includes(path)){
       if(actionOrigin!==web)return json({error:"Use the branded dashboard"},404);
       return await dashboard(request,env.DB,async()=>{const session=await auth().api.getSession({headers:request.headers});return session?.user.id??null;});
+    }
+    if(path==="/shared-report"||path.startsWith("/shared-report/")){
+      if(actionOrigin!==web)return json({error:"Not found"},404);
+      return await sharedReportRoute(request,env,web,async()=>{const session=await auth().api.getSession({headers:request.headers});return session?.user.id??null;});
     }
     if(path==="/log"||path.startsWith("/log/")){
       if(actionOrigin!==web)return json({error:"Use the branded care log"},404);
