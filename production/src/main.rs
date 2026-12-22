@@ -38,7 +38,17 @@ async fn serve() -> Result<(), &'static str> {
         .await
         .map_err(|_| "database unavailable")?;
     // Apply migrations out of band with the migration role, not at service startup.
-    let address = std::env::var("MINA_LISTEN").unwrap_or_else(|_| "127.0.0.1:8080".to_owned());
+    let address = match (
+        std::env::var("MINA_LISTEN").ok(),
+        std::env::var("PORT").ok(),
+    ) {
+        (Some(address), _) => address,
+        (None, Some(port)) => format!(
+            "0.0.0.0:{}",
+            port.parse::<u16>().map_err(|_| "invalid port")?
+        ),
+        (None, None) => "127.0.0.1:8080".to_owned(),
+    };
     let listener = tokio::net::TcpListener::bind(address)
         .await
         .map_err(|_| "bind failed")?;
