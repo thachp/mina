@@ -171,28 +171,46 @@ const manageActions=[
   {label:"Data",items:[["export","Export profile"],["delete","Permanently delete profile"]]},
 ] as const;
 const htmlMenu='<details class="manage-actions" id="manage-actions"><summary>Actions <span aria-hidden="true">▾</span></summary><div class="action-popover"><div class="action-groups">'+manageActions.map(group=>'<div class="action-group"><p>'+group.label+'</p>'+group.items.map(([id,label])=>'<button type="button" data-manage-action="'+id+'"'+(["invite","revoke","archive","export","delete"].includes(id)?' disabled':'')+'>'+label+'</button>').join("")+'</div>').join("")+'</div></div></details>';
-const htmlManage='<div id="state" class="manage-summary"><section class="manage-profiles"><div class="profile-list-heading"><h2>Your profiles</h2><span id="profile-count"></span></div><p id="profiles-empty">Loading profiles…</p><ul id="manage-profile-list" class="manage-profile-list" aria-label="Your profiles"></ul></section><section class="manage-account"><h2>Your account</h2><p class="meta-label">Account ID</p><div class="account-id-row"><code id="account-id">Loading…</code><button class="quiet-button" id="copy-account" type="button" disabled>Copy ID</button></div><p class="account-help">Share this ID with a profile owner to receive a caregiver invitation.</p></section><p id="copy-status" role="status"></p></div><section class="manage-security"><h2>Account &amp; security</h2><div class="security-shortcuts"><button type="button" data-manage-shortcut="backup">Backup passkey <span aria-hidden="true">›</span></button><button type="button" data-manage-shortcut="enrollment">Private account invite <span aria-hidden="true">›</span></button></div></section><p class="manage-hint" id="manage-hint" hidden>Choose an action to manage your profiles, account, or data.</p><div class="settings-grid manage-panels"><form id="enrollment" data-manage-panel="enrollment" hidden><h2>Invite someone to Mina</h2><p>Creates an account only. Profile access is a separate invitation.</p><button>Create private account link</button></form><form id="child" data-manage-panel="new" hidden><h2>New profile</h2><label>Profile label <input name="label" required maxlength="60"></label><br><label>Time zone <input name="timezone" value="America/Los_Angeles" required></label><br><button>Create profile</button></form><form id="invite" data-manage-panel="invite" hidden><h2>Invite caregiver</h2><p id="invite-review" hidden>Review the profile ID and recipient Account ID below before generating a private code. Nothing has been sent.</p><label>Profile <select name="childId" required><option value="">Choose a profile</option></select></label><br><label>Caregiver account ID <input name="accountId" required></label><br><button>Generate private invite code</button></form><form id="accept" data-manage-panel="accept" hidden><h2>Accept invite</h2><label>Invite code <input name="code" required></label><br><button>Accept</button></form><section id="archived-profiles" data-manage-panel="archive" hidden><h2>Archived profiles</h2><form id="restore"><label>Archived profile <select id="archived-choice" name="childId" required></select></label><p>Restoring brings back access for existing caregivers. Private profiles must grant app access again separately.</p><label><input type="checkbox" name="confirmed" required> Restore access to this profile</label><br><button>Restore profile</button></form></section><form id="revoke" data-manage-panel="revoke" hidden><h2>Remove caregiver</h2><label>Profile <select name="childId" required><option value="">Choose a profile</option></select></label><br><label>Caregiver account ID <input name="accountId" required></label><br><button>Revoke access</button></form>'+htmlBackup+htmlData+'</div>';
+const htmlManage='<div id="state" class="manage-summary"><section class="manage-profiles"><div class="profile-list-heading"><h2>Your profiles</h2><span id="profile-count"></span></div><p id="profiles-empty">Loading profiles…</p><ul id="manage-profile-list" class="manage-profile-list" aria-label="Your profiles"></ul></section><section class="manage-account"><h2>Your account</h2><p class="meta-label">Account ID</p><div class="account-id-row"><code id="account-id">Loading…</code><button class="quiet-button" id="copy-account" type="button" disabled>Copy ID</button></div><p class="account-help">Share this ID with a profile owner to receive a caregiver invitation.</p></section><p id="copy-status" role="status"></p></div><section class="manage-security"><h2>Account &amp; security</h2><div class="security-shortcuts"><button type="button" data-manage-shortcut="backup">Backup passkey <span aria-hidden="true">›</span></button><button type="button" data-manage-shortcut="enrollment">Private account invite <span aria-hidden="true">›</span></button></div></section><p class="manage-hint" id="manage-hint" hidden>Choose an action to manage your profiles, account, or data.</p><dialog id="manage-dialog" class="manage-dialog" aria-labelledby="manage-dialog-title"><button type="button" id="close-manage-dialog" class="dialog-close" aria-label="Close dialog">×</button><div class="settings-grid manage-panels"><form id="enrollment" data-manage-panel="enrollment" hidden><h2>Invite someone to Mina</h2><p>Creates an account only. Profile access is a separate invitation.</p><button>Create private account link</button></form><form id="child" data-manage-panel="new" hidden><h2>New profile</h2><label>Profile label <input name="label" required maxlength="60"></label><br><label>Time zone <input name="timezone" value="America/Los_Angeles" required></label><br><button>Create profile</button></form><form id="invite" data-manage-panel="invite" hidden><h2>Invite caregiver</h2><p id="invite-review" hidden>Review the profile ID and recipient Account ID below before generating a private code. Nothing has been sent.</p><label>Profile <select name="childId" required><option value="">Choose a profile</option></select></label><br><label>Caregiver account ID <input name="accountId" required></label><br><button>Generate private invite code</button></form><form id="accept" data-manage-panel="accept" hidden><h2>Accept invite</h2><label>Invite code <input name="code" required></label><br><button>Accept</button></form><section id="archived-profiles" data-manage-panel="archive" hidden><h2>Archived profiles</h2><form id="restore"><label>Archived profile <select id="archived-choice" name="childId" required></select></label><p>Restoring brings back access for existing caregivers. Private profiles must grant app access again separately.</p><label><input type="checkbox" name="confirmed" required> Restore access to this profile</label><br><button>Restore profile</button></form></section><form id="revoke" data-manage-panel="revoke" hidden><h2>Remove caregiver</h2><label>Profile <select name="childId" required><option value="">Choose a profile</option></select></label><br><label>Caregiver account ID <input name="accountId" required></label><br><button>Revoke access</button></form>'+htmlBackup+htmlData+'</div><div id="manage-dialog-status"></div></dialog>';
 const ui=`
 const status=document.querySelector("#status");
 const call=async(path,data)=>{const r=await fetch(path,data===undefined?{}:{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(data)});const b=await r.json();if(!r.ok)throw Error(b.error||b.message||"Request failed");return b;};
-const menu=document.querySelector("#manage-actions"),panels=[...document.querySelectorAll("[data-manage-panel]")],hint=document.querySelector("#manage-hint");
-let action=null,pendingInvite=null,ownedProfiles=null;
-function showManageAction(next,focus=false){
-  if(!menu)return;
-  if(next!==action&&action==="delete"){
-    deletionVerifiedFor=null;document.querySelector("#delete-confirm").disabled=true;document.querySelector('#profile-delete input[name=confirm]').value="";
+const menu=document.querySelector("#manage-actions"),dialog=document.querySelector("#manage-dialog"),panels=[...document.querySelectorAll("[data-manage-panel]")],statusParent=status.parentNode;
+let action=null,pendingInvite=null,ownedProfiles=null,returnFocus=null;
+function showManageAction(next,clear=false,trigger=null){
+  if(!menu||!dialog)return;
+  const previous=action,selected=panels.find(p=>p.dataset.managePanel===next);
+  if(next&&!selected)return;
+  if(previous&&previous!==next){
+    const prior=panels.find(p=>p.dataset.managePanel===previous),form=prior?.matches("form")?prior:prior?.querySelector("form");
+    form?.reset();
+    if(previous==="invite")document.getElementById("invite-review").hidden=true;
+    if(previous==="delete"){
+      deletionVerifiedFor=null;document.querySelector("#delete-confirm").disabled=true;document.querySelector('#profile-delete input[name=confirm]').value="";
+    }
+    if(previous==="backup")document.querySelector("#add-backup").disabled=true;
   }
   action=next;
-  for(const panel of panels)panel.hidden=panel.dataset.managePanel!==action;
+  if(clear)status.textContent="";
+  for(const panel of panels){panel.hidden=panel!==selected;const title=panel.querySelector("h2");if(title?.id==="manage-dialog-title")title.removeAttribute("id");}
   for(const button of menu.querySelectorAll("[data-manage-action]"))button.setAttribute("aria-current",String(button.dataset.manageAction===action));
-  hint.hidden=!!action;
-  if(focus){menu.open=false;status.textContent="";const heading=panels.find(p=>!p.hidden)?.querySelector("h2");if(heading){heading.tabIndex=-1;heading.focus();}else menu.querySelector("summary").focus();}
+  menu.open=false;
+  if(!selected){
+    if(dialog.open)dialog.close();statusParent.append(status);
+    const target=returnFocus||menu.querySelector("summary");returnFocus=null;if(previous)target.focus();return;
+  }
+  if(!dialog.open){returnFocus=trigger||menu.querySelector("summary");document.getElementById("manage-dialog-status").append(status);}
+  const heading=selected.querySelector("h2");heading.id="manage-dialog-title";heading.tabIndex=-1;
+  if(!dialog.open)dialog.showModal();dialog.scrollTop=0;heading.focus({preventScroll:true});
 }
-menu?.addEventListener("click",e=>{const button=e.target.closest("[data-manage-action]");if(button&&!button.disabled)showManageAction(action===button.dataset.manageAction?null:button.dataset.manageAction,true);});
-document.querySelectorAll("[data-manage-shortcut]").forEach(button=>button.addEventListener("click",()=>showManageAction(button.dataset.manageShortcut,true)));
+menu?.addEventListener("click",e=>{const button=e.target.closest("[data-manage-action]");if(button&&!button.disabled)showManageAction(button.dataset.manageAction,true,menu.querySelector("summary"));});
+document.querySelectorAll("[data-manage-shortcut]").forEach(button=>button.addEventListener("click",()=>showManageAction(button.dataset.manageShortcut,true,button)));
+dialog?.querySelector("#close-manage-dialog").addEventListener("click",()=>showManageAction(null,true));
+dialog?.addEventListener("cancel",e=>{e.preventDefault();showManageAction(null,true);});
+dialog?.addEventListener("close",()=>{if(!dialog.open&&action)showManageAction(null,true);});
 menu?.addEventListener("keydown",e=>{if(e.key==="Escape"&&menu.open){menu.open=false;menu.querySelector("summary").focus();}});
 document.addEventListener("click",e=>{if(menu?.open&&!menu.contains(e.target))menu.open=false;});
-const archiveLink=()=>{if(menu&&location.hash==="#archived-profiles"&&!menu.querySelector('[data-manage-action="archive"]').disabled){showManageAction("archive");document.querySelector("#archived-profiles").scrollIntoView();}};
+const archiveLink=()=>{if(menu&&location.hash==="#archived-profiles"&&!menu.querySelector('[data-manage-action="archive"]').disabled){history.replaceState(null,"",location.pathname+location.search);showManageAction("archive");}};
 function textNode(tag,text,klass){const el=document.createElement(tag);el.textContent=text;if(klass)el.className=klass;return el;}
 async function copyID(code){const copyStatus=document.getElementById("copy-status");try{await navigator.clipboard.writeText(code.textContent);copyStatus.textContent="Copied to clipboard.";}catch{const range=document.createRange();range.selectNodeContents(code);const selection=window.getSelection();selection.removeAllRanges();selection.addRange(range);copyStatus.textContent="ID selected. Copy it using your device’s copy command.";}}
 function displayProfiles(b){
@@ -213,7 +231,7 @@ function applyInviteDraft(){
   if(!pendingInvite||ownedProfiles===null)return;
   const {child,account}=pendingInvite;pendingInvite=null;
   if(!ownedProfiles.some(p=>p.id===child)){document.getElementById("invite").reset();document.getElementById("invite-review").hidden=true;if(action==="invite")showManageAction(null);status.textContent="This invitation review is for a profile you do not own or that is no longer active.";return;}
-  const form=document.getElementById("invite");form.elements.childId.value=child;form.elements.accountId.value=account;document.getElementById("invite-review").hidden=false;showManageAction("invite");form.scrollIntoView();
+  const form=document.getElementById("invite");form.elements.childId.value=child;form.elements.accountId.value=account;document.getElementById("invite-review").hidden=false;showManageAction("invite",true);
 }
 const refresh=async()=>{const el=document.querySelector("#state");if(el){const b=await call("/manage/me"),owners=b.children.filter(c=>c.role==="owner"),allOwned=[...owners,...b.archivedProfiles];ownedProfiles=owners;fillDataProfiles(allOwned);for(const id of ["invite","revoke"])setProfileChoices(document.getElementById(id).elements.childId,owners);const select=document.querySelector("#archived-choice");setProfileChoices(select,b.archivedProfiles,false);if(b.archivedProfiles.length===1&&!select.value)select.value=b.archivedProfiles[0].id;const enabled={invite:!!owners.length,revoke:!!owners.length,archive:!!b.archivedProfiles.length,export:!!allOwned.length,delete:!!allOwned.length};for(const [key,value] of Object.entries(enabled))menu.querySelector('[data-manage-action="'+key+'"]').disabled=!value;if(action&&enabled[action]===false)showManageAction(null);if(!action)archiveLink();displayProfiles(b);applyInviteDraft();}};
 const bind=(id,fn)=>document.getElementById(id)?.addEventListener("submit",async e=>{e.preventDefault();try{await fn(Object.fromEntries(new FormData(e.target)),e.submitter);await refresh();}catch(err){status.textContent=err.message;}});
@@ -339,6 +357,7 @@ bind("backup-passkey",async(_,button)=>{
       const credential=await getCredential(options);
       if(!credential)throw Error("Passkey confirmation was cancelled.");
       await call("/manage/passkeys/reauth",{response:credential.toJSON()});
+      if(action!=="backup")throw Error("Open Backup passkey and confirm again.");
       add.disabled=false;status.textContent="Confirmed. Now choose your spare device or security key.";
     }else{
       const options=await call("/manage/passkeys/register-options",{});

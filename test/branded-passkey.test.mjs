@@ -81,6 +81,7 @@ test("Branded browser onboarding keeps the same passkey at the original issuer",
     assert.ok(relatedRequests>0,"Expected browser validation of the relying party's related-origin document");
 
     async function action(name,target=page){
+      if(await target.locator("#manage-dialog").getAttribute("open")!==null)await target.getByRole("button",{name:"Close dialog"}).click();
       await target.locator("#manage-actions summary").click();
       await target.locator("#manage-actions").getByRole("button",{name,exact:true}).click();
     }
@@ -96,10 +97,19 @@ test("Branded browser onboarding keeps the same passkey at the original issuer",
       await page.keyboard.press("Escape");
     }
     await action("New profile");
+    assert.ok(await page.getByRole("dialog",{name:"New profile"}).isVisible());
+    await page.keyboard.press("Tab");
+    assert.ok(await page.evaluate(()=>document.activeElement.closest("#manage-dialog")!==null));
+    await page.keyboard.press("Escape");
+    assert.equal(await page.locator("#manage-dialog").getAttribute("open"),null);
+    assert.ok(await page.evaluate(()=>document.activeElement===document.querySelector("#manage-actions summary")));
+    await action("New profile");
+    if(process.env.MINA_DASHBOARD_SCREENSHOT)await page.screenshot({path:process.env.MINA_DASHBOARD_SCREENSHOT+"-modal-desktop.png"});
     assert.equal(await page.locator("[data-manage-panel]:visible").count(),1);
     await page.getByLabel("Profile label").fill("Synthetic branded profile");
     await page.getByRole("button",{name:"Create profile"}).click();
     await page.getByText("Profile created",{exact:true}).waitFor({timeout:3000});
+    await page.getByRole("button",{name:"Close dialog"}).click();
     await page.getByRole("list",{name:"Your profiles"}).getByText("Synthetic branded profile",{exact:true}).waitFor({timeout:3000});
     const expectedProfile=await page.locator(".profile-id").textContent();
     assert.match(expectedProfile,/^[a-f0-9-]{36}$/i);
@@ -237,6 +247,8 @@ test("Branded browser onboarding keeps the same passkey at the original issuer",
     assert.equal(await page.getByRole("navigation",{name:"Main"}).getByRole("link").count(),2);
     if(process.env.MINA_DASHBOARD_SCREENSHOT){
       await page.evaluate(()=>window.scrollTo(0,0));
+      await page.screenshot({path:process.env.MINA_DASHBOARD_SCREENSHOT+"-modal-mobile.png"});
+      await page.getByRole("button",{name:"Close dialog"}).click();
       await page.screenshot({path:process.env.MINA_DASHBOARD_SCREENSHOT+"-manage-mobile.png"});
       await page.locator("#account-menu summary").click();
       await page.screenshot({path:process.env.MINA_DASHBOARD_SCREENSHOT+"-avatar-mobile.png"});
@@ -244,6 +256,8 @@ test("Branded browser onboarding keeps the same passkey at the original issuer",
       await page.locator("#manage-actions summary").click();
       await page.screenshot({path:process.env.MINA_DASHBOARD_SCREENSHOT+"-actions-mobile.png"});
       await page.keyboard.press("Escape");
+      await action("Archived profiles");
+      await page.locator("#archived-choice").selectOption({label:"Synthetic branded profile"});
     }
     await page.getByLabel("Restore access to this profile").check();
     await page.getByRole("button",{name:"Restore profile"}).click();
@@ -294,6 +308,7 @@ test("Branded browser onboarding keeps the same passkey at the original issuer",
     const postFromBrowser=(path,data)=>page.evaluate(async ({path,data})=>
       (await fetch(path,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(data)})).status,{path,data});
     assert.equal(await postFromBrowser("/manage/passkeys/register-options",{}),403);
+    await page.getByRole("button",{name:"Close dialog"}).click();
     await page.locator('[data-manage-shortcut="backup"]').click();
     await page.getByRole("button",{name:"Confirm current passkey"}).click();
     await page.getByText("Confirmed. Now choose your spare device or security key.",{exact:true}).waitFor({timeout:5500}).catch(async e=>{throw Error(await page.locator("#backup-status").textContent()||e.message);});
@@ -340,6 +355,14 @@ test("Branded browser onboarding keeps the same passkey at the original issuer",
     const deletedId=await deleteSelect.inputValue();
     await second.getByRole("button",{name:"Confirm passkey for deletion"}).click();
     await second.getByText("Passkey confirmed.",{exact:false}).waitFor({timeout:5000}).catch(async e=>{throw Error(await second.locator("#delete-status").textContent()||e.message);});
+    await second.getByLabel("Type DELETE to confirm").fill("DELETE");
+    await second.keyboard.press("Escape");
+    await action("Permanently delete profile",second);
+    await deleteSelect.selectOption({label:"Another test profile"});
+    assert.ok(await second.locator("#delete-confirm").isDisabled());
+    assert.equal(await second.getByLabel("Type DELETE to confirm").inputValue(),"");
+    await second.getByRole("button",{name:"Confirm passkey for deletion"}).click();
+    await second.getByText("Passkey confirmed.",{exact:false}).waitFor({timeout:5000});
     await second.getByLabel("Type DELETE to confirm").fill("DELETE");
     await second.getByRole("button",{name:"Permanently delete profile"}).click();
     await second.getByText("Profile and live records deleted.",{exact:true}).waitFor({timeout:5000}).catch(async e=>{throw Error(await second.locator("#delete-status").textContent()||e.message);});
