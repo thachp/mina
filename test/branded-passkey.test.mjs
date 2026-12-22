@@ -232,6 +232,8 @@ test("Branded browser onboarding keeps the same passkey at the original issuer",
     await page.waitForFunction(()=>document.querySelector("#state").textContent.includes("Your account ID:"));
     assert.equal((await page.locator("#state").textContent()).split("\n")[0],account);
     await page.goto(branded+"/manage");
+    assert.equal(await page.getByRole("heading",{name:"Email an account invitation"}).count(),0);
+    assert.equal(await page.getByRole("button",{name:"Create private account link"}).count(),1);
     const postFromBrowser=(path,data)=>page.evaluate(async ({path,data})=>
       (await fetch(path,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(data)})).status,{path,data});
     assert.equal(await postFromBrowser("/manage/passkeys/register-options",{}),403);

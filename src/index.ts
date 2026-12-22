@@ -5,7 +5,7 @@ import {policyPage} from "./policies.ts";
 import {deleteProfile,exportProfile} from "./profile-data.ts";
 import {backupPasskeys} from "./backup-passkeys.ts";
 import {enrollment} from "./enrollment.ts";
-import {emailInvite,emailRecipient,type EmailInviteEnv} from "./email-invite.ts";
+import {emailInvite,type EmailInviteEnv} from "./email-invite.ts";
 import {jwt} from "better-auth/plugins";
 import {mcp,requireMcpAuth} from "@better-auth/mcp";
 import {oauthProviderAuthServerMetadata} from "@better-auth/oauth-provider";
@@ -309,13 +309,6 @@ bind("backup-passkey",async(_,button)=>{
   }catch(err){status.textContent=err.message;}
   finally{delete form.dataset.busy;}
 });
-bind("email-invite",async ()=>{
-  const button=document.querySelector("#email-invite button");
-  if(button?.disabled)return;
-  if(button)button.disabled=true;
-  try{await call("/manage/enrollment/email",{});status.textContent="Cloudflare accepted the invitation email. Profile access is still separate.";}
-  finally{if(button)button.disabled=false;}
-});
 bind("enrollment",async ()=>{
   const b=await call("/manage/enrollment",{});
   const link=document.createElement("a");
@@ -453,9 +446,7 @@ export default {async fetch(request: Request,env: Env){
       if(path==="/manage"){
         const session=await auth().api.getSession({headers:request.headers});
         if(!session)return new Response(null,{status:302,headers:{"Cache-Control":"no-store",Location:"/sign-in?next=manage"}});
-        const recipient=actionOrigin===web?emailRecipient(env,session.user.id):null;
-        const emailForm=recipient?'<section><h2>Email an account invitation</h2><p>To: '+recipient+'. This only sends a one-time test account link, not profile access.</p><form id="email-invite"><button>Send email invite</button></form></section>':"";
-        return page("Manage caregiver access",(emailForm?'<div class="settings-top">'+emailForm+'</div>':"")+htmlBackup+htmlManage+htmlData,true);
+        return page("Manage caregiver access",htmlBackup+htmlManage+htmlData,true);
       }
     }
     if(request.method==="POST"&&request.headers.get("Origin")!==actionOrigin) return json({error:"Origin denied"},403);
@@ -483,7 +474,7 @@ export default {async fetch(request: Request,env: Env){
     if(path==="/manage/data/delete")return json(await deleteProfile(env.DB,session.user.id,session.session.id,payload));
     if(path==="/manage/enrollment") return json(await enrollment(env.DB).issue(session.user.id),201);
     if(path==="/manage/enrollment/email"){
-      if(actionOrigin!==web||!payload||Object.keys(payload).length) return json({error:"Use the branded manage page to send invites"},400);
+      if(actionOrigin!==web||!payload||Object.keys(payload).length) return json({error:"Invalid invitation request"},400);
       return json(await emailInvite(env,session.user.id,web),202);
     }
     if(path==="/manage/children") return json(await t.create(payload),201);
