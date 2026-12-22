@@ -28,7 +28,7 @@ const address=z.string().trim().max(254).email().refine(x=>/^[a-z0-9_+.-]+@[a-z0
 const token=z.string().regex(/^[a-f0-9]{64}$/);
 const createInput=z.object({childId:z.uuid(),from:z.iso.date(),to:z.iso.date(),revision:token,email:address,units:z.enum(["us","metric"]),includeNotes:z.boolean().default(false),confirmed:z.literal(true)}).strict();
 const shareInput=z.object({token}).strict();
-const unavailable=()=>new Failure(403,"Report link unavailable, expired, or revoked. Ask the sender for a new link.");
+const unavailable=()=>new Failure(403,"Report link unavailable, expired, revoked, or already used. Ask the sender for a new link.");
 const currentIssuer="EXISTS(SELECT 1 FROM membership m JOIN child c ON c.id=m.child_id WHERE m.child_id=report_share.child_id AND m.actor_id=report_share.issued_by AND c.archived_at IS NULL)";
 const member="EXISTS(SELECT 1 FROM membership m JOIN child c ON c.id=m.child_id WHERE m.child_id=report_share.child_id AND m.actor_id=? AND c.archived_at IS NULL AND (m.role='owner' OR m.actor_id=report_share.issued_by))";
 const live="digest=? AND expires_at>? AND "+currentIssuer;
@@ -56,21 +56,21 @@ export function reportShares(env:ProfileEmailEnv,web:string){
       const recipientCipher=await seal(secret,digest+":recipient",q.email);
       const snapshotCipher=await seal(secret,digest+":snapshot",JSON.stringify({...snapshot,units:q.units}));
       await cleanup(now);await reserve(actor,recipientHash,now);
-      const r=await db.prepare(`INSERT INTO report_share(id,digest,child_id,issued_by,recipient_hash,recipient_cipher,snapshot_cipher,date_from,date_to,created_at,expires_at)
-        SELECT ?,?,?,?,?,?,?,?,?,?,? WHERE EXISTS(SELECT 1 FROM membership m JOIN child c ON c.id=m.child_id WHERE c.id=? AND m.actor_id=? AND c.archived_at IS NULL)
-        AND (SELECT count(*) FROM report_share WHERE child_id=? AND expires_at>?)<20`)
+      const r=await db.prepare(`INSERT INTO report_share(id,digest,child_id,issued_by,recipient_hash,recipient_cipher,snapshot_cipher,date_from,date_to,created_at,expires_at,access_mode)
+        SELECT ?,?,?,?,?,?,?,?,?,?,?,'single' WHERE EXISTS(SELECT 1 FROM membership m JOIN child c ON c.id=m.child_id WHERE c.id=? AND m.actor_id=? AND c.archived_at IS NULL)
+        AND (SELECT count(*) FROM report_share WHERE child_id=? AND expires_at>? AND opened_at IS NULL)<20`)
         .bind(id,digest,q.childId,actor,recipientHash,recipientCipher,snapshotCipher,q.from,q.to,now,now+ttl,q.childId,actor,q.childId,now).run();
       if(!r.meta.changes)throw new Failure(409,"Unable to share this report. Revoke an existing link or check profile access.");
       const link=new URL("/shared-report",web);link.hash=new URLSearchParams({token:secretToken}).toString();
-      try{await mail.send({from:INVITE_FROM,to:q.email,subject:"A private Wilhelmina care report",text:"A caregiver has shared a private care report with you. Open this link and request a secure verification link sent to this email address. No Wilhelmina account is required.\n\n"+link.href+"\n\nThe report is a fixed snapshot; the link expires in 7 days. Do not forward it. If unexpected, ignore this email."});}
+      try{await mail.send({from:INVITE_FROM,to:q.email,subject:"A private Wilhelmina care report",text:"A caregiver has shared a private care report with you. Open this secure link and select View report. No account or second email is required.\n\n"+link.href+"\n\nThe report is a fixed snapshot. This link works once and expires in 7 days. Save or print the report before closing it. Anyone with the link could open it first, so do not forward it. If unexpected, ignore this email."});}
       catch{await db.prepare("DELETE FROM report_share WHERE id=?").bind(id).run();throw new Failure(503,"Email delivery could not be confirmed. The report link was disabled.");}
       return {sent:true,expiresAt:new Date(now+ttl).toISOString()};
     },
     async list(actor:string,input:unknown){
       const {childId}=z.object({childId:z.uuid()}).strict().parse(input),now=Date.now();
       await cleanup(now);
-      const rows=(await db.prepare("SELECT id,digest,recipient_cipher,date_from,date_to,expires_at FROM report_share WHERE child_id=? AND expires_at>? AND "+currentIssuer+" AND "+member+" ORDER BY created_at DESC LIMIT 20").bind(childId,now,actor).all()).results;
-      const shares=await Promise.all(rows.map(async r=>({id:r.id,email:await open(secret,r.digest+":recipient",String(r.recipient_cipher)),from:r.date_from,to:r.date_to,expiresAt:new Date(Number(r.expires_at)).toISOString()})));
+      const rows=(await db.prepare("SELECT id,digest,recipient_cipher,date_from,date_to,expires_at,opened_at FROM report_share WHERE child_id=? AND expires_at>? AND "+currentIssuer+" AND "+member+" ORDER BY opened_at IS NOT NULL,created_at DESC LIMIT 40").bind(childId,now,actor).all()).results;
+      const shares=await Promise.all(rows.map(async r=>({id:r.id,email:await open(secret,r.digest+":recipient",String(r.recipient_cipher)),from:r.date_from,to:r.date_to,expiresAt:new Date(Number(r.expires_at)).toISOString(),openedAt:r.opened_at?new Date(Number(r.opened_at)).toISOString():null})));
       return {shares};
     },
     async revoke(actor:string,input:unknown){
@@ -81,11 +81,11 @@ export function reportShares(env:ProfileEmailEnv,web:string){
     async request(input:unknown){
       const mail=sender(),{token:t}=shareInput.parse(input),digest=await sha(t),now=Date.now();
       await cleanup(now);
-      const row=await db.prepare("SELECT id,digest,issued_by,recipient_hash,recipient_cipher FROM report_share WHERE "+live+" AND challenge_count<3 AND (challenge_sent_at IS NULL OR challenge_sent_at<=?)").bind(digest,now,now-minute).first<Pending>();
+      const row=await db.prepare("SELECT id,digest,issued_by,recipient_hash,recipient_cipher FROM report_share WHERE "+live+" AND access_mode='verified' AND challenge_count<3 AND (challenge_sent_at IS NULL OR challenge_sent_at<=?)").bind(digest,now,now-minute).first<Pending>();
       if(!row)throw unavailable();
       const email=await open(secret,digest+":recipient",row.recipient_cipher),code=random(),proof=await sha(digest+":"+code);
       await reserve(row.issued_by,row.recipient_hash,now);
-      const changed=await db.prepare("UPDATE report_share SET challenge_digest=?,challenge_expires=?,challenge_count=challenge_count+1,challenge_attempts=0,challenge_sent_at=? WHERE "+live+" AND challenge_count<3 AND (challenge_sent_at IS NULL OR challenge_sent_at<=?)").bind(proof,now+15*minute,now,digest,now,now-minute).run();
+      const changed=await db.prepare("UPDATE report_share SET challenge_digest=?,challenge_expires=?,challenge_count=challenge_count+1,challenge_attempts=0,challenge_sent_at=? WHERE "+live+" AND access_mode='verified' AND challenge_count<3 AND (challenge_sent_at IS NULL OR challenge_sent_at<=?)").bind(proof,now+15*minute,now,digest,now,now-minute).run();
       if(!changed.meta.changes)throw unavailable();
       const link=new URL("/shared-report",web);link.hash=new URLSearchParams({token:t,verify:code}).toString();
       try{await mail.send({from:INVITE_FROM,to:email,subject:"Verify access to your private care report",text:"Open this link and select View report. No account is needed. The verification link is single-use and expires in 15 minutes.\n\n"+link.href+"\n\nDo not forward this link. If you did not request it, ignore it."});}
@@ -93,11 +93,27 @@ export function reportShares(env:ProfileEmailEnv,web:string){
       return {sent:true};
     },
     async view(input:unknown){
-      const {token:t,code}=shareInput.extend({code:token}).parse(input),digest=await sha(t),now=Date.now(),proof=await sha(digest+":"+code);
+      const {token:t,code}=shareInput.extend({code:token.optional()}).parse(input),digest=await sha(t),now=Date.now();
       await cleanup(now);
+      if(!code){
+        // Only shares explicitly created in single-use mode are eligible.
+        // A D1 batch reads and consumes the encrypted snapshot atomically.
+        // Concurrent opens, scanners (GET only), and replay cannot obtain it.
+        const condition=live+" AND access_mode='single' AND opened_at IS NULL";
+        const [read,consume]=await db.batch<{snapshot_cipher:string}>([
+          db.prepare("SELECT snapshot_cipher FROM report_share WHERE "+condition).bind(digest,now),
+          db.prepare("UPDATE report_share SET opened_at=?,snapshot_cipher='' WHERE "+condition).bind(now,digest,now)
+        ]);
+        const row=read.results[0];
+        if(row&&consume.meta.changes===1)return JSON.parse(await open(secret,digest+":snapshot",row.snapshot_cipher));
+        // Previously sent report links retain their original verification policy.
+        if(await db.prepare("SELECT 1 FROM report_share WHERE "+live+" AND access_mode='verified'").bind(digest,now).first())return {verificationRequired:true};
+        throw unavailable();
+      }
+      const proof=await sha(digest+":"+code);
       const [attempt,match]=await db.batch<{snapshot_cipher:string}>([
-        db.prepare("UPDATE report_share SET challenge_attempts=challenge_attempts+1 WHERE "+live+" AND challenge_expires>? AND challenge_attempts<5 AND challenge_digest IS NOT NULL AND challenge_digest<>?").bind(digest,now,now,proof),
-        db.prepare("UPDATE report_share SET challenge_digest=NULL,challenge_expires=0 WHERE "+live+" AND challenge_expires>? AND challenge_attempts<5 AND challenge_digest=? RETURNING snapshot_cipher").bind(digest,now,now,proof)
+        db.prepare("UPDATE report_share SET challenge_attempts=challenge_attempts+1 WHERE "+live+" AND access_mode='verified' AND challenge_expires>? AND challenge_attempts<5 AND challenge_digest IS NOT NULL AND challenge_digest<>?").bind(digest,now,now,proof),
+        db.prepare("UPDATE report_share SET challenge_digest=NULL,challenge_expires=0 WHERE "+live+" AND access_mode='verified' AND challenge_expires>? AND challenge_attempts<5 AND challenge_digest=? RETURNING snapshot_cipher").bind(digest,now,now,proof)
       ]);
       const row=match.results[0];if(!row||attempt.meta.changes)throw unavailable();
       return JSON.parse(await open(secret,digest+":snapshot",String(row.snapshot_cipher)));

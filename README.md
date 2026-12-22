@@ -166,11 +166,12 @@ period (including sleep crossing the start of the period). Observation notes
 are opt-in; photos, account identifiers and revision history are excluded.
 Current caregivers can explicitly review the snapshot and send a link to a
 named recipient address. A report revision check prevents sending changed care
-data without another review. The email contains no care records. The recipient
-requests a second verification link sent only to the same mailbox and clicks
-View report; no Mina account or passkey is necessary. That proof is single-use,
-valid for 15 minutes, and bounded by attempt limits. The original link expires
-in seven days; a new verification link may be requested up to three times.
+data without another review. The email contains no care records. The recipient opens the single-use link in the original email and selects
+View report; no account or second email is required. The link expires in seven
+days and the encrypted snapshot is cleared after the first successful open.
+The recipient should print or save a copy before closing the page. Anyone with
+the link can open it first, so it must not be forwarded. Previously sent links
+retain their original separate 15-minute verification step.
 Report links cannot query the profile or change care data. The owner can view
 and revoke all active links for the profile, caregivers only their own.
 Removing a caregiver, archiving or deleting a profile removes affected links.

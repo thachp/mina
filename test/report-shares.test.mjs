@@ -8,7 +8,7 @@ import {pediatricianReport,dashboard} from "../src/dashboard.ts";
 import {reportShares,sharedReportRoute} from "../src/report-shares.ts";
 import {shellStyle,styleRoute} from "../src/shell.ts";
 
-test("Report shares are fixed, email verified, single-use, bounded and revocable without a recipient account",async()=>{
+test("Report shares are fixed, single-use, bounded and revocable with one email and no recipient account",async()=>{
   const mf=new Miniflare(convertV4MiniflareOptions({modules:true,script:"export default {}",d1Databases:["DB"]}));
   let browser;
   try{
@@ -47,10 +47,8 @@ test("Report shares are fixed, email verified, single-use, bounded and revocable
     assert.equal((await sharedReportRoute(new Request(first),env,web,async()=>null)).status,200);
     assert.equal(messages.length,1,"GET may not send or consume the link");
     await assert.rejects(api.view({token,code:"0".repeat(64)}),/unavailable/);
-    assert.equal((await post("request",{token})).status,202);
-    const second=extract(),code=new URLSearchParams(second.hash.slice(1)).get("verify");assert.equal(messages.at(-1).to,input.email);
     await assert.rejects(api.request({token}),/unavailable/);
-    await assert.rejects(api.view({token,code:code==="0".repeat(64)?"1".repeat(64):"0".repeat(64)}),/unavailable/);
+    assert.equal(messages.length,1,"New report must not need a second email");
     await tracker(DB,owner,"web").edit({childId,eventId:event.eventId,expectedVersion:0,event:{kind:"feeding",occurredAt:when,details:{consumedMl:90,certainty:"measured"}}});
     await assert.rejects(api.create(owner,input),/changed/);
     // Exercise the account-free entry page in Chrome; browser requests are intercepted locally.
@@ -64,7 +62,9 @@ test("Report shares are fixed, email verified, single-use, bounded and revocable
         const resp=u.pathname.startsWith("/shared-report")?await sharedReportRoute(request,env,web,async()=>null):u.pathname===styleRoute?new Response(shellStyle,{headers:{"Content-Type":"text/css"}}):await dashboard(request,DB,async()=>null);
         await route.fulfill({status:resp.status,headers:Object.fromEntries(resp.headers),body:Buffer.from(await resp.arrayBuffer())});
       });
-      await page.goto(second.href);
+      await page.goto(first.href);
+      assert.equal(await page.getByRole("button",{name:"Send verification link"}).isVisible(),false);
+      assert.equal(await page.locator("#report").isVisible(),false);
       await page.getByRole("button",{name:"View report"}).click();
       await page.getByRole("heading",{name:"Synthetic report profile · Care summary"}).waitFor();
       assert.match(await page.locator("#care-timeline").textContent(),/2.03 fl oz drank/);
@@ -72,9 +72,12 @@ test("Report shares are fixed, email verified, single-use, bounded and revocable
       assert.equal(new URL(page.url()).hash,"");
       assert.ok((await page.pdf({format:"Letter"})).length>1000);
     }else{
-      const snapshot=await api.view({token,code});assert.equal(snapshot.timeline[0].details.consumedMl,60);assert.equal(snapshot.includeNotes,false);
+      const snapshot=await api.view({token});assert.equal(snapshot.timeline[0].details.consumedMl,60);assert.equal(snapshot.includeNotes,false);
     }
-    await assert.rejects(api.view({token,code}),/unavailable/,"Verification token cannot be replayed");
+    await assert.rejects(api.view({token}),/unavailable/,"A used link cannot be replayed");
+    assert.equal(messages.length,1);
+    assert.equal((await DB.prepare("SELECT snapshot_cipher FROM report_share").first()).snapshot_cipher,"");
+    assert.ok((await api.list(owner,{childId})).shares[0].openedAt);
     await assert.rejects(api.revoke(outsider,{id:shares[0].id}),/unavailable/);
     assert.equal((await api.revoke(owner,{id:shares[0].id})).revoked,true);
     await assert.rejects(api.request({token}),/unavailable/);
@@ -84,15 +87,27 @@ test("Report shares are fixed, email verified, single-use, bounded and revocable
     await api.create(caregiver,{...input,revision:changed.revision});const otherToken=new URLSearchParams(extract().hash.slice(1)).get("token");
     await DB.prepare("DELETE FROM membership WHERE child_id=? AND actor_id=?").bind(childId,caregiver).run();
     await DB.prepare("INSERT INTO membership VALUES (?,?,'caregiver')").bind(childId,caregiver).run();
-    await assert.rejects(api.request({token:otherToken}),/unavailable/);
+    await assert.rejects(api.view({token:otherToken}),/unavailable/);
     await api.create(owner,{...input,revision:changed.revision});const archiveToken=new URLSearchParams(extract().hash.slice(1)).get("token");
     await tracker(DB,owner).archive({childId,confirmed:true});await tracker(DB,owner).restore({childId,confirmed:true});
-    await assert.rejects(api.request({token:archiveToken}),/unavailable/);
+    await assert.rejects(api.view({token:archiveToken}),/unavailable/);
     fail=true;await assert.rejects(api.create(owner,{...input,revision:changed.revision}),/disabled/);fail=false;
     assert.equal((await api.list(owner,{childId})).shares.length,0);
     await api.create(owner,{...input,revision:changed.revision});const expiredToken=new URLSearchParams(extract().hash.slice(1)).get("token");
-    await DB.prepare("UPDATE report_share SET expires_at=0").run();await assert.rejects(api.request({token:expiredToken}),/unavailable/);
+    await DB.prepare("UPDATE report_share SET expires_at=0").run();await assert.rejects(api.view({token:expiredToken}),/unavailable/);
     assert.equal((await DB.prepare("SELECT count(*) AS n FROM report_share").first()).n,0);
+    await DB.prepare("UPDATE profile_email_attempt SET sent_at=0").run();
+    await api.create(owner,{...input,revision:changed.revision});const raceToken=new URLSearchParams(extract().hash.slice(1)).get("token");
+    const raced=await Promise.allSettled([api.view({token:raceToken}),api.view({token:raceToken})]);
+    assert.equal(raced.filter(r=>r.status==="fulfilled").length,1,"Only one concurrent open may receive the snapshot");
+    // Previously issued rows have the migration default verified, never silently downgraded.
+    await api.create(owner,{...input,revision:changed.revision});const legacyToken=new URLSearchParams(extract().hash.slice(1)).get("token");
+    await DB.prepare("UPDATE report_share SET access_mode='verified' WHERE opened_at IS NULL").run();
+    assert.deepEqual(await api.view({token:legacyToken}),{verificationRequired:true});
+    const before=messages.length;await api.request({token:legacyToken});assert.equal(messages.length,before+1);
+    const legacyCode=new URLSearchParams(extract().hash.slice(1)).get("verify");
+    assert.equal((await api.view({token:legacyToken,code:legacyCode})).label,"Synthetic report profile");
+    await assert.rejects(api.view({token:legacyToken,code:legacyCode}),/unavailable/);
     assert.equal((await DB.prepare('SELECT count(*) AS n FROM "user"').first()).n,3);
   }finally{await browser?.close();await mf.dispose();}
 });
