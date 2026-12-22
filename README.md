@@ -179,7 +179,7 @@ Email sending shares the existing application-wide and per-actor/address rate
 limits. Tests use synthetic recipients and an in-memory email sink.
 
 The primary MCP endpoint exposes `share_care_report` for active MCP-enabled
-profiles. It accepts the exact child ID and recipient email, optional inclusive
+profiles. It accepts the exact child ID, an optional recipient email (otherwise the saved pediatrician), optional inclusive
 local dates (default last seven calendar days including today), and an explicit
 optional observation-note inclusion flag. It only prepares an authenticated
 Reports review link with the recipient and date range prefilled. It does not
@@ -187,3 +187,13 @@ send email, create a share, retrieve report records or alter profile visibility.
 The caregiver signs in if needed, reviews the generated report, confirms the
 recipient and clicks Send secure link. Shared web-only read grants do not expose
 this tool's report-sharing capability.
+
+Profile owners can save, update, or remove a pediatrician contact under
+**Reports → Pediatrician contact**. It is encrypted with a profile/version-bound
+key context, available only to active profile members, and deleted with the
+profile. The caregiver can choose that contact or enter a different recipient.
+The `share_care_report` tool resolves the saved pediatrician if the email input
+is omitted, but still prepares a browser review only. A changed/deleted saved
+contact invalidates its earlier review, and the sharing endpoint checks the
+contact revision and exact recipient before sending. No contact is inferred
+from a name, and contact changes never send an email.

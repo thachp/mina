@@ -3,6 +3,7 @@ import {chartMarkup,chartCss,chartJs} from "./dashboard-charts.ts";
 import {carePreferencesJs} from "./browser-prefs.ts";
 import {footer,heading,navigation,styleRoute} from "./shell.ts";
 import {Failure,lengthMeasurement} from "./store.ts";
+import {pediatricianContact,pediatricianEmail} from "./pediatrician-contact.ts";
 import {reportPage,reportCss,reportJs} from "./pediatrician-report.ts";
 
 const headers={"Cache-Control":"private, no-store","Referrer-Policy":"no-referrer","X-Content-Type-Options":"nosniff","Cross-Origin-Resource-Policy":"same-origin"};
@@ -147,12 +148,12 @@ export function reportWindow(timezone:string,now:number,start:unknown,end:unknow
 }
 export const shareCareReportInput=z.object({
   childId:z.uuid().describe("Exact active MCP-enabled profile ID from list_children."),
-  email:z.string().trim().max(254).email().refine(x=>/^[a-z0-9_+.-]+@[a-z0-9.-]+\.[a-z]{2,}$/i.test(x)).describe("Exact recipient email verified by the caregiver; never guess."),
+  email:pediatricianEmail.optional().describe("Exact recipient email for another recipient; omit to use the saved pediatrician. Never guess."),
   from:reportDate.optional().describe("Inclusive local start date YYYY-MM-DD. Omit both dates for the last 7 local calendar days."),
   to:reportDate.optional().describe("Inclusive local end date YYYY-MM-DD, at most today. Omit both for the default."),
   includeNotes:z.boolean().optional().describe("Include private observations only if explicitly requested; default false."),
 }).strict().refine(q=>(q.from===undefined)===(q.to===undefined),"Provide both dates or neither.");
-export async function prepareCareReportShare(db:D1Database,actor:string,web:string,input:unknown,now=Date.now()){
+export async function prepareCareReportShare(db:D1Database,secret:string,actor:string,web:string,input:unknown,now=Date.now()){
   const q=shareCareReportInput.parse(input);
   // The review link is only offered for active MCP-enabled profiles. Existing
   // web-only, read-only grants never gain a report-sharing permission via MCP.
@@ -161,9 +162,11 @@ export async function prepareCareReportShare(db:D1Database,actor:string,web:stri
   const to=q.to??dayKey(dayFmt(profile.timezone),now);
   const from=q.from??new Date(Date.parse(to+"T00:00:00Z")-6*dayMs).toISOString().slice(0,10);
   reportWindow(profile.timezone,now,from,to);
-  const link=new URL("/reports",web);
-  link.hash=new URLSearchParams({shareProfile:q.childId,shareFrom:from,shareTo:to,shareEmail:q.email,...(q.includeNotes===true?{shareNotes:"1"}:{})}).toString();
-  return {reviewUrl:link.href,from,to,timezone:profile.timezone,recipient:q.email,includeNotes:q.includeNotes===true,status:"Review required. No report link or email has been sent."};
+  const saved=q.email?null:(await pediatricianContact(db,secret,actor).get({childId:q.childId},true)).contact;
+  if(!q.email&&!saved)throw new Failure(400,"No pediatrician contact saved. Ask for the exact email, or have the owner save it in Reports.");
+  const email=q.email??saved!.email,link=new URL("/reports",web);
+  link.hash=new URLSearchParams({shareProfile:q.childId,shareFrom:from,shareTo:to,shareEmail:email,...(saved?{shareContactRevision:saved.revision}:{}),...(q.includeNotes===true?{shareNotes:"1"}:{})}).toString();
+  return {reviewUrl:link.href,from,to,timezone:profile.timezone,recipient:email,...(saved?{recipientName:saved.name||"Pediatrician",savedPediatrician:true}:{}),includeNotes:q.includeNotes===true,status:"Review required. No report link or email has been sent."};
 }
 export async function pediatricianReport(db:D1Database,actor:string,childId:string,from:unknown,to:unknown,now=Date.now(),includeNotes=false){
   const member=" FROM child c JOIN membership m ON m.child_id=c.id WHERE c.archived_at IS NULL AND m.actor_id=?";

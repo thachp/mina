@@ -14,7 +14,7 @@ test("Cloudflare Worker: OAuth and MCP caregiver lifecycle",async()=>{
   const mf=new Miniflare(convertV4MiniflareOptions({modules:true,script:outputFiles[0].text,d1Databases:["DB"],compatibilityDate:"2026-12-17",compatibilityFlags:["nodejs_compat"],bindings:{BASE_URL:base,BETTER_AUTH_SECRET:randomBytes(32).toString("hex"),SETUP_CODE:setup,ALLOW_DCR:"true",MCP_PUBLIC_ORIGIN:branded,MCP_API_ORIGIN:api,ALLOWED_MCP_CALLBACKS:"https://client.example.test/callback,https://chatgpt.com/connector_platform_oauth_redirect"}}));
   try{
     const db=await mf.getD1Database("DB");
-    for(const file of ["0001_auth.sql","0002_events.sql","0003_account_enrollment.sql","0004_email_enrollment.sql","0005_web_only_profiles.sql","0006_profile_mcp_read_access.sql","0007_archived_profiles.sql","0008_care_entry_photos.sql","0009_backup_passkey_proof.sql","0010_event_revisions.sql","0011_profile_deletion.sql","0012_shared_sleep_timers.sql","0013_sleep_timer_recovery.sql","0015_profile_email_invites.sql","0016_report_shares.sql","0017_single_use_report_links.sql"]){
+    for(const file of ["0001_auth.sql","0002_events.sql","0003_account_enrollment.sql","0004_email_enrollment.sql","0005_web_only_profiles.sql","0006_profile_mcp_read_access.sql","0007_archived_profiles.sql","0008_care_entry_photos.sql","0009_backup_passkey_proof.sql","0010_event_revisions.sql","0011_profile_deletion.sql","0012_shared_sleep_timers.sql","0013_sleep_timer_recovery.sql","0015_profile_email_invites.sql","0016_report_shares.sql","0017_single_use_report_links.sql","0018_pediatrician_contact.sql"]){
       const sql=await readFile(new URL("../migrations/"+file,import.meta.url),"utf8");
       for(const stmt of sql.trim().split(/;\s*(?=create |alter |$)/i).filter(x=>x.trim())) await db.prepare(stmt).run();
     }
@@ -181,6 +181,30 @@ test("Cloudflare Worker: OAuth and MCP caregiver lifecycle",async()=>{
     assert.ok(!JSON.parse((await tool(apiToken,"list_children",{},api)).content[0].text).some(c=>c.id===privateId));
     const value=r=>JSON.parse(r.content[0].text);
     const shareArgs={childId,email:"doctor@example.test",from:"2026-12-15",to:"2026-12-19"};
+    const contactPost=(action,data,cookie)=>mf.dispatchFetch(branded+"/shared-report/"+action,{method:"POST",headers:{"content-type":"application/json",origin:branded,...(cookie?{cookie}:{})},body:JSON.stringify(data)});
+    const cinfo={childId,name:"Synthetic pediatrician",email:"saved-doctor@example.test",expectedRevision:null};
+    assert.equal((await tool(apiToken,"share_care_report",{childId},api)).isError,true);
+    await check(await contactPost("contact",{childId}),401);
+    await check(await contactPost("contact",{childId},outsider.cookie),403);
+    await check(await contactPost("save-contact",cinfo,caregiver.cookie),409);
+    const saved=await check(await contactPost("save-contact",cinfo,owner.cookie),200);
+    assert.ok(saved.contact.revision);
+    assert.equal((await check(await contactPost("contact",{childId},caregiver.cookie),200)).contact.email,cinfo.email);
+    assert.equal((await check(await contactPost("contact",{childId},caregiver.cookie),200)).canEdit,false);
+    const storedContact=await db.prepare("SELECT contact_cipher FROM profile_pediatrician WHERE child_id=?").bind(childId).first();
+    assert.doesNotMatch(storedContact.contact_cipher,/saved-doctor|Synthetic pediatrician/);
+    const alias=value(await tool(apiToken,"share_care_report",{childId},api));
+    assert.equal(alias.recipient,cinfo.email);assert.equal(alias.savedPediatrician,true);
+    assert.equal(new URLSearchParams(new URL(alias.reviewUrl).hash.slice(1)).get("shareContactRevision"),saved.contact.revision);
+    assert.equal((await tool(outsiderApiToken,"share_care_report",{childId},api)).isError,true);
+    await check(await contactPost("save-contact",cinfo,owner.cookie),409);
+    await check(await contactPost("clear-contact",{childId,expectedRevision:saved.contact.revision},caregiver.cookie),409);
+    const changedContact=await check(await contactPost("save-contact",{...cinfo,email:"new-doctor@example.test",expectedRevision:saved.contact.revision},owner.cookie),200);
+    assert.equal(value(await tool(apiToken,"share_care_report",{childId},api)).recipient,"new-doctor@example.test");
+    await check(await contactPost("clear-contact",{childId,expectedRevision:saved.contact.revision},owner.cookie),409);
+    await check(await contactPost("clear-contact",{childId,expectedRevision:changedContact.contact.revision},owner.cookie),200);
+    assert.equal((await tool(apiToken,"share_care_report",{childId},api)).isError,true);
+
     const share=value(await tool(apiToken,"share_care_report",shareArgs,api));
     const reportReview=new URL(share.reviewUrl);
     assert.equal(reportReview.origin,branded);

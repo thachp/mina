@@ -4,7 +4,7 @@ import {footer,heading,navigation,styleRoute} from "./shell.ts";
 const reportDocument='<article id="report" class="report-document panel" hidden><header><p class="eyebrow">WILHELMINA · PRIVATE CARE REPORT</p><h1 id="report-name"></h1><p id="report-range"></p><p id="generated"></p></header><div class="report-totals" id="totals"></div><section><h2>Daily feeding</h2><table><thead><tr><th scope="col">Day</th><th scope="col">Feeds</th><th scope="col">Measured</th><th scope="col">Estimated</th><th scope="col">Unknown feeds</th></tr></thead><tbody id="feeding"></tbody></table></section><section><h2>Daily diapers and sleep</h2><table><thead><tr><th scope="col">Day</th><th scope="col">Wet</th><th scope="col">Soiled</th><th scope="col">Known sleep</th><th scope="col">Est. sleep</th><th scope="col">Wake unknown</th></tr></thead><tbody id="care"></tbody></table></section><section><h2>Weight measurements</h2><ul id="weights"></ul></section><section><h2>Length measurements</h2><ul id="lengths"></ul></section><section class="care-timeline"><h2>Detailed care log</h2><table><thead><tr><th scope="col">Date and time</th><th scope="col">Care event</th></tr></thead><tbody id="care-timeline"></tbody></table><p id="timeline-note"></p></section><p class="report-note">— Not logged · * Partial day. Both-type diapers count in both columns, but once in totals. Sleep counts completed, non-overlapping intervals; estimates are separate. Caregiver-entered records, not a medical assessment.</p></article>';
 
 export const reportPage='<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Wilhelmina · Pediatrician report</title><link rel="stylesheet" href="'+styleRoute+'"><link rel="stylesheet" href="/dashboard.css?report=1"><script src="/dashboard.js?report=1" defer></script><body>'+navigation("reports")+'<main class="report-page"><div class="report-controls">'+heading("Pediatrician report","","")+
-'<form class="panel report-filters" id="filters"><label>Care profile<select id="profile" required></select></label><label>From<input id="from" type="date" required min="1900-01-01"></label><label>Through<input id="to" type="date" required min="1900-01-01"></label><label>Units<select id="units"><option value="us">US (fl oz, lb, in)</option><option value="metric">Metric (mL, kg, cm)</option></select></label><label><input id="include-notes" type="checkbox"> Include private observation notes</label><button id="generate" disabled>Generate report</button></form><p role="status" id="status">Loading your profiles…</p><div class="report-actions"><button id="print" type="button" class="quiet-button" disabled>Print / Save PDF</button><button id="share-toggle" type="button" aria-controls="secure-share" aria-expanded="false" hidden>Share secure report link</button></div><section id="secure-share" hidden aria-label="Share secure report link"><form id="share-form" class="panel report-filters"><label>Pediatrician email<input name="email" type="email" required maxlength="254" autocomplete="email"></label><label><input name="confirmed" type="checkbox" required> I authorize sharing this report with this recipient.</label><p>Single-use link · Expires in 7 days · No account required. Anyone with the link can open it first. Verify the email address.</p><button type="submit">Send secure link</button></form><p id="share-status" role="status"></p></section><details id="shared-links" hidden><summary>Manage secure report links</summary><ul id="share-list"></ul><p id="links-status" role="status"></p><p>Revocation does not remove saved copies.</p></details></div>'+
+'<form class="panel report-filters" id="filters"><label>Care profile<select id="profile" required></select></label><label>From<input id="from" type="date" required min="1900-01-01"></label><label>Through<input id="to" type="date" required min="1900-01-01"></label><label>Units<select id="units"><option value="us">US (fl oz, lb, in)</option><option value="metric">Metric (mL, kg, cm)</option></select></label><label><input id="include-notes" type="checkbox"> Include private observation notes</label><button id="generate" disabled>Generate report</button></form><p role="status" id="status">Loading your profiles…</p><details id="pediatrician-contact" hidden><summary>Pediatrician contact</summary><p id="pediatrician-current"></p><form id="pediatrician-form" class="panel report-filters" hidden><label>Clinician name (optional)<input name="name" maxlength="100" autocomplete="off"></label><label>Pediatrician email address<input name="email" type="email" maxlength="254" autocomplete="email" required></label><div class="report-actions"><button type="submit">Save pediatrician</button><button type="button" id="clear-pediatrician" class="quiet-button" hidden>Remove contact</button></div></form><p id="pediatrician-status" role="status"></p></details><div class="report-actions"><button id="print" type="button" class="quiet-button" disabled>Print / Save PDF</button><button id="share-toggle" type="button" aria-controls="secure-share" aria-expanded="false" hidden>Share secure report link</button></div><section id="secure-share" hidden aria-label="Share secure report link"><form id="share-form" class="panel report-filters"><label>Pediatrician email<input name="email" type="email" required maxlength="254" autocomplete="email"></label><button type="button" id="use-pediatrician" class="quiet-button" hidden>Use saved pediatrician</button><label><input name="confirmed" type="checkbox" required> I authorize sharing this report with this recipient.</label><p>Single-use link · Expires in 7 days · No account required. Anyone with the link can open it first. Verify the email address.</p><button type="submit" id="send-report-link">Send secure link</button></form><p id="share-status" role="status"></p></section><details id="shared-links" hidden><summary>Manage secure report links</summary><ul id="share-list"></ul><p id="links-status" role="status"></p><p>Revocation does not remove saved copies.</p></details></div>'+
 reportDocument+'</main>'+footer(true)+'</body></html>';
 
 export const reportCss=`
@@ -49,7 +49,7 @@ function renderReport(r,unitMode){
 
 export const reportJs=carePreferencesJs+`
 const $=s=>document.getElementById(s),profile=$("profile"),units=$("units"),from=$("from"),to=$("to"),generate=$("generate"),paper=$("report"),print=$("print"),status=$("status");
-let profiles=[],profilesReady=false,generation=0,report=null,reviewDraft=null;
+let profiles=[],profilesReady=false,generation=0,report=null,reviewDraft=null,contactState=null,contactGeneration=0,selectedContactRevision=null;
 units.value=prefs.units()==="metric"?"metric":"us";
 const get=async path=>{const r=await fetch(path,{cache:"no-store"});if(r.status===401){location.assign("/sign-in#reports");throw Error("Please sign in.");}const data=await r.json();if(!r.ok)throw Error(data.error||"Could not load the report.");return data;};
 const el=(tag,value)=>{const n=document.createElement(tag);if(value!==undefined)n.textContent=value;return n;};
@@ -59,9 +59,15 @@ function setShareOpen(open,focus=false){
   $("secure-share").hidden=!open;$("share-toggle").setAttribute("aria-expanded",String(open));
   if(open&&focus)$("share-form").elements.email.focus();
 }
-$("share-toggle").addEventListener("click",()=>{if(report)setShareOpen($("secure-share").hidden,true);});
+$("share-toggle").addEventListener("click",()=>{if(!report)return;const opening=$("secure-share").hidden;if(opening&&!$("share-form").elements.email.value)usePediatrician();setShareOpen(opening,true);});
+function usePediatrician(){
+  if(!contactState?.contact||contactState.childId!==profile.value)return;
+  const form=$("share-form");form.elements.email.value=contactState.contact.email;selectedContactRevision=contactState.contact.revision;form.elements.confirmed.checked=false;
+}
+$("use-pediatrician").addEventListener("click",usePediatrician);
+$("share-form").elements.email.addEventListener("input",()=>{selectedContactRevision=null;$("share-form").elements.confirmed.checked=false;});
 function draw(){renderReport(report,units.value);$("share-toggle").hidden=false;}
-function invalidate(){generation++;report=null;paper.hidden=true;print.disabled=true;$("share-toggle").hidden=true;setShareOpen(false);$("share-form").reset();$("share-status").textContent="";}
+function invalidate(){generation++;report=null;paper.hidden=true;print.disabled=true;$("share-toggle").hidden=true;setShareOpen(false);$("share-form").reset();selectedContactRevision=null;$("share-status").textContent="";}
 function dates(){
   const p=profiles.find(p=>p.id===profile.value);if(!p)return;
   const today=calendar(p.timezone,Date.now());from.max=to.max=today;to.value=today;
@@ -76,11 +82,11 @@ function readShareDraft(){
   if(!profiles.some(p=>p.id===child)||!/^[0-9]{4}-[0-9]{2}-[0-9]{2}$/.test(start||"")||!/^[0-9]{4}-[0-9]{2}-[0-9]{2}$/.test(end||"")||!email||email.length>254){
     status.textContent="Report review unavailable for this account or link.";return true;
   }
-  profile.value=child;prefs.saveProfile(child);dates();from.value=start;to.value=end;$("include-notes").checked=q.get("shareNotes")==="1";loadShares();
+  profile.value=child;prefs.saveProfile(child);dates();from.value=start;to.value=end;$("include-notes").checked=q.get("shareNotes")==="1";loadShares();loadContact();
   if(!$("filters").checkValidity()){status.textContent="Check the report dates.";return true;}
-  reviewDraft={child,email};$("filters").requestSubmit();return true;
+  reviewDraft={child,email,contactRevision:q.get("shareContactRevision")};$("filters").requestSubmit();return true;
 }
-profile.addEventListener("change",()=>{reviewDraft=null;prefs.saveProfile(profile.value);dates();loadShares();status.textContent="";});
+profile.addEventListener("change",()=>{reviewDraft=null;prefs.saveProfile(profile.value);dates();loadShares();loadContact();status.textContent="";});
 for(const input of [from,to,$("include-notes")])input.addEventListener("input",()=>{invalidate();status.textContent="Generate again to apply changes.";});
 units.addEventListener("change",()=>{prefs.saveUnits(units.value);$("share-form").elements.confirmed.checked=false;if(report)draw();});
 $("filters").addEventListener("submit",async e=>{
@@ -89,11 +95,58 @@ $("filters").addEventListener("submit",async e=>{
   try{
     const q=new URLSearchParams({report:"1",profile:profile.value,from:from.value,to:to.value,notes:$("include-notes").checked?"1":"0"});
     const b=await get("/dashboard/data?"+q);if(own!==generation)return;report=b;draw();status.textContent="";
-    if(draft&&draft.child===profile.value){const form=$("share-form");form.elements.email.value=draft.email;form.elements.confirmed.checked=false;setShareOpen(true);$("share-status").textContent="Review and confirm to send.";}
+    if(draft&&draft.child===profile.value){
+      const form=$("share-form");form.elements.confirmed.checked=false;setShareOpen(true);
+      if(draft.contactRevision){
+        const current=await sharePost("contact",{childId:draft.child});if(own!==generation||profile.value!==draft.child)return;
+        if(!current.contact||current.contact.revision!==draft.contactRevision||current.contact.email!==draft.email){
+          $("share-status").textContent="Saved pediatrician changed. Review the current contact before sending.";await loadContact();return;
+        }
+        selectedContactRevision=current.contact.revision;
+      }
+      form.elements.email.value=draft.email;$("share-status").textContent="Review and confirm to send.";
+    }
   }catch(err){if(own===generation)status.textContent=err.message;}
   finally{generate.disabled=false;}
 });
 const sharePost=async(action,input)=>{const r=await fetch("/shared-report/"+action,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(input)});const b=await r.json();if(!r.ok)throw Error(b.error||"Request failed.");return b;};
+function renderContact(childId,data){
+  if(profile.value!==childId)return;
+  contactState={childId,...data};
+  const c=data.contact,form=$("pediatrician-form");
+  $("pediatrician-current").textContent=c?(c.name?c.name+" · ":"")+c.email:"No pediatrician saved.";
+  form.hidden=!data.canEdit;form.elements.name.value=c?.name??"";form.elements.email.value=c?.email??"";
+  $("clear-pediatrician").hidden=!c||!data.canEdit;
+  $("use-pediatrician").hidden=!c;
+  if(selectedContactRevision&&selectedContactRevision!==c?.revision){
+    const share=$("share-form");share.elements.email.value="";share.elements.confirmed.checked=false;selectedContactRevision=null;
+    $("share-status").textContent="Saved pediatrician changed. Review the recipient again.";
+  }
+}
+async function loadContact(){
+  const childId=profile.value,own=++contactGeneration;
+  contactState=null;$("pediatrician-contact").hidden=!childId;$("pediatrician-form").hidden=true;$("use-pediatrician").hidden=true;
+  $("pediatrician-current").textContent="";$("pediatrician-status").textContent="";
+  if(!childId)return;
+  try{const data=await sharePost("contact",{childId});if(own!==contactGeneration||profile.value!==childId)return;renderContact(childId,data);}
+  catch(e){if(own===contactGeneration)$("pediatrician-status").textContent=e.message;}
+}
+$("pediatrician-form").addEventListener("submit",async e=>{
+  e.preventDefault();const form=e.currentTarget,state=contactState,button=form.querySelector("button[type=submit]");
+  if(!state?.canEdit||profile.value!==state.childId||button.disabled)return;
+  button.disabled=true;$("clear-pediatrician").disabled=true;
+  const childId=state.childId,expectedRevision=state.contact?.revision??null;
+  try{const data=await sharePost("save-contact",{childId,expectedRevision,name:form.elements.name.value,email:form.elements.email.value});if(profile.value===childId){renderContact(childId,data);$("pediatrician-status").textContent="Pediatrician saved.";}}
+  catch(e){if(profile.value===childId){$("pediatrician-status").textContent=e.message;}}
+  finally{button.disabled=false;$("clear-pediatrician").disabled=false;}
+});
+$("clear-pediatrician").addEventListener("click",async()=>{
+  const state=contactState,button=$("clear-pediatrician");if(!state?.canEdit||!state.contact||profile.value!==state.childId||button.disabled||!confirm("Remove this pediatrician contact?"))return;
+  button.disabled=true;
+  try{const data=await sharePost("clear-contact",{childId:state.childId,expectedRevision:state.contact.revision});if(profile.value===state.childId){renderContact(state.childId,data);$("pediatrician-status").textContent="Contact removed.";}}
+  catch(e){if(profile.value===state.childId)$("pediatrician-status").textContent=e.message;}
+  finally{button.disabled=false;}
+});
 async function loadShares(){
   const childId=profile.value;$("shared-links").hidden=!childId;$("share-list").replaceChildren();$("links-status").textContent="";
   if(!childId)return;
@@ -103,9 +156,9 @@ async function loadShares(){
   }catch(e){if(profile.value===childId)$("links-status").textContent=e.message;}
 }
 $("share-form").addEventListener("submit",async e=>{
-  e.preventDefault();const form=e.currentTarget,button=form.querySelector("button"),r=report;if(!r||button.disabled||!form.elements.confirmed.checked)return;
+  e.preventDefault();const form=e.currentTarget,button=$("send-report-link"),r=report;if(!r||button.disabled||!form.elements.confirmed.checked)return;
   const childId=profile.value;button.disabled=true;$("share-status").textContent="Sending secure link…";
-  try{const b=await sharePost("create",{childId,from:r.from,to:r.to,revision:r.revision,includeNotes:r.includeNotes,email:form.elements.email.value,units:units.value,confirmed:true});if(report===r){form.reset();$("share-status").textContent="Secure link sent. Expires "+new Date(b.expiresAt).toLocaleString()+".";}await loadShares();}
+  try{const b=await sharePost("create",{childId,from:r.from,to:r.to,revision:r.revision,includeNotes:r.includeNotes,email:form.elements.email.value,units:units.value,confirmed:true,...(selectedContactRevision?{contactRevision:selectedContactRevision}:{})});if(report===r){form.reset();selectedContactRevision=null;$("share-status").textContent="Secure link sent. Expires "+new Date(b.expiresAt).toLocaleString()+".";}await loadShares();}
   catch(e){$("share-status").textContent=e.message;}
   finally{button.disabled=false;}
 });
@@ -114,7 +167,7 @@ get("/dashboard/profiles").then(b=>{
   profiles=b.profiles;profilesReady=true;profile.replaceChildren(...profiles.map(p=>new Option(p.label,p.id)));
   if(!profiles.length){profile.disabled=true;status.textContent="No active care profiles.";readShareDraft();return;}
   if(profiles.some(p=>p.id===prefs.profile()))profile.value=prefs.profile();
-  dates();loadShares();generate.disabled=false;status.textContent="Up to 31 days.";readShareDraft();
+  dates();loadShares();loadContact();generate.disabled=false;status.textContent="Up to 31 days.";readShareDraft();
 }).catch(e=>{status.textContent=e.message;});
 addEventListener("hashchange",readShareDraft);
 `;

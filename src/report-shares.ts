@@ -4,6 +4,7 @@ import {pediatricianReport} from "./dashboard.ts";
 import {INVITE_FROM} from "./email-invite.ts";
 import {type ProfileEmailEnv} from "./profile-email.ts";
 import {sharedReportPage,sharedReportJs} from "./pediatrician-report.ts";
+import {pediatricianContact,pediatricianEmail} from "./pediatrician-contact.ts";
 
 const day=86400000,minute=60000,ttl=7*day;
 const enc=new TextEncoder(),dec=new TextDecoder();
@@ -24,9 +25,9 @@ async function hmac(secret:string,purpose:string,value:string){
   const k=await crypto.subtle.importKey("raw",await key(secret,purpose),{name:"HMAC",hash:"SHA-256"},false,["sign"]);
   return hex(new Uint8Array(await crypto.subtle.sign("HMAC",k,enc.encode(value))));
 }
-const address=z.string().trim().max(254).email().refine(x=>/^[a-z0-9_+.-]+@[a-z0-9.-]+\.[a-z]{2,}$/i.test(x)).transform(x=>x.toLowerCase());
+const address=pediatricianEmail;
 const token=z.string().regex(/^[a-f0-9]{64}$/);
-const createInput=z.object({childId:z.uuid(),from:z.iso.date(),to:z.iso.date(),revision:token,email:address,units:z.enum(["us","metric"]),includeNotes:z.boolean().default(false),confirmed:z.literal(true)}).strict();
+const createInput=z.object({childId:z.uuid(),from:z.iso.date(),to:z.iso.date(),revision:token,email:address,units:z.enum(["us","metric"]),includeNotes:z.boolean().default(false),contactRevision:z.uuid().optional(),confirmed:z.literal(true)}).strict();
 const shareInput=z.object({token}).strict();
 const unavailable=()=>new Failure(403,"Report link unavailable, expired, revoked, or already used. Ask the sender for a new link.");
 const currentIssuer="EXISTS(SELECT 1 FROM membership m JOIN child c ON c.id=m.child_id WHERE m.child_id=report_share.child_id AND m.actor_id=report_share.issued_by AND c.archived_at IS NULL)";
@@ -49,6 +50,10 @@ export function reportShares(env:ProfileEmailEnv,web:string){
   return {
     async create(actor:string,input:unknown){
       const mail=sender(),q=createInput.parse(input),now=Date.now();
+      if(q.contactRevision){
+        const saved=(await pediatricianContact(db,secret,actor).get({childId:q.childId})).contact;
+        if(!saved||saved.revision!==q.contactRevision||saved.email!==q.email)throw new Failure(409,"Saved pediatrician changed. Review the recipient again.");
+      }
       const report=await pediatricianReport(db,actor,q.childId,q.from,q.to,now,q.includeNotes);
       if(report.revision!==q.revision)throw new Failure(409,"The report changed. Generate and review it again before sending.");
       const {revision,...snapshot}=report;
@@ -58,8 +63,9 @@ export function reportShares(env:ProfileEmailEnv,web:string){
       await cleanup(now);await reserve(actor,recipientHash,now);
       const r=await db.prepare(`INSERT INTO report_share(id,digest,child_id,issued_by,recipient_hash,recipient_cipher,snapshot_cipher,date_from,date_to,created_at,expires_at,access_mode)
         SELECT ?,?,?,?,?,?,?,?,?,?,?,'single' WHERE EXISTS(SELECT 1 FROM membership m JOIN child c ON c.id=m.child_id WHERE c.id=? AND m.actor_id=? AND c.archived_at IS NULL)
-        AND (SELECT count(*) FROM report_share WHERE child_id=? AND expires_at>? AND opened_at IS NULL)<20`)
-        .bind(id,digest,q.childId,actor,recipientHash,recipientCipher,snapshotCipher,q.from,q.to,now,now+ttl,q.childId,actor,q.childId,now).run();
+        AND (SELECT count(*) FROM report_share WHERE child_id=? AND expires_at>? AND opened_at IS NULL)<20
+        AND (? IS NULL OR EXISTS(SELECT 1 FROM profile_pediatrician WHERE child_id=? AND revision=?))`)
+        .bind(id,digest,q.childId,actor,recipientHash,recipientCipher,snapshotCipher,q.from,q.to,now,now+ttl,q.childId,actor,q.childId,now,q.contactRevision??null,q.childId,q.contactRevision??null).run();
       if(!r.meta.changes)throw new Failure(409,"Unable to share this report. Revoke an existing link or check profile access.");
       const link=new URL("/shared-report",web);link.hash=new URLSearchParams({token:secretToken}).toString();
       try{await mail.send({from:INVITE_FROM,to:q.email,subject:"A private Wilhelmina care report",text:"A caregiver has shared a private care report with you. Open this secure link and select View report. No account or second email is required.\n\n"+link.href+"\n\nThe report is a fixed snapshot. This link works once and expires in 7 days. Save or print the report before closing it. Anyone with the link could open it first, so do not forward it. If unexpected, ignore this email."});}
@@ -129,13 +135,16 @@ export async function sharedReportRoute(request:Request,env:ProfileEmailEnv,web:
   if(request.method==="GET"&&path==="/shared-report/app.js")return new Response(sharedReportJs,{headers:{...headers,"Content-Type":"text/javascript; charset=utf-8"}});
   if(request.method!=="POST")return json({error:"Not found"},404);
   if(request.headers.get("Origin")!==web)return json({error:"Origin denied"},403);
-  if(!["/shared-report/request","/shared-report/view","/shared-report/create","/shared-report/list","/shared-report/revoke"].includes(path))return json({error:"Not found"},404);
+  if(!["/shared-report/request","/shared-report/view","/shared-report/create","/shared-report/list","/shared-report/revoke","/shared-report/contact","/shared-report/save-contact","/shared-report/clear-contact"].includes(path))return json({error:"Not found"},404);
   const api=reportShares(env,web),isPublic=path.endsWith("/request")||path.endsWith("/view"),actor=isPublic?null:await getActor();
   if(!isPublic&&!actor)return json({error:"Sign in first"},401);
   const reader=request.body?.getReader();if(!reader)return json({error:"Invalid request"},400);
   const decoder=new TextDecoder();let raw="",size=0;
   try{for(;;){const next=await reader.read();if(next.done)break;size+=next.value.byteLength;if(size>4096){await reader.cancel();return json({error:"Request too large"},413);}raw+=decoder.decode(next.value,{stream:true});}raw+=decoder.decode();}finally{reader.releaseLock();}
   let input;try{input=JSON.parse(raw);}catch{return json({error:"Invalid request"},400);}
+  if(path.endsWith("/contact"))return json(await pediatricianContact(env.DB,env.BETTER_AUTH_SECRET,actor!).get(input));
+  if(path.endsWith("/save-contact"))return json(await pediatricianContact(env.DB,env.BETTER_AUTH_SECRET,actor!).save(input));
+  if(path.endsWith("/clear-contact"))return json(await pediatricianContact(env.DB,env.BETTER_AUTH_SECRET,actor!).clear(input));
   if(path.endsWith("/request"))return json(await api.request(input),202);
   if(path.endsWith("/view"))return json(await api.view(input));
   if(path.endsWith("/create"))return json(await api.create(actor!,input),202);

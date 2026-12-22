@@ -6,6 +6,7 @@ import {chromium} from "playwright-core";
 import {tracker} from "../src/store.ts";
 import {pediatricianReport,dashboard} from "../src/dashboard.ts";
 import {reportShares,sharedReportRoute} from "../src/report-shares.ts";
+import {pediatricianContact} from "../src/pediatrician-contact.ts";
 import {shellStyle,styleRoute} from "../src/shell.ts";
 
 test("Report shares are fixed, single-use, bounded and revocable with one email and no recipient account",async()=>{
@@ -34,7 +35,13 @@ test("Report shares are fixed, single-use, bounded and revocable with one email 
     await assert.rejects(api.create(outsider,input),/unavailable/);
     await assert.rejects(api.create(owner,{...input,revision:"0".repeat(64)}),/changed/);
     assert.equal(messages.length,0);
-    const sent=await post("create",input,caregiver);assert.equal(sent.status,202);
+    const contacts=pediatricianContact(DB,env.BETTER_AUTH_SECRET,owner);
+    const firstContact=await contacts.save({childId,name:"Synthetic contact",email:input.email,expectedRevision:null});
+    const currentContact=await contacts.save({childId,name:"Synthetic updated contact",email:input.email,expectedRevision:firstContact.contact.revision});
+    await assert.rejects(api.create(caregiver,{...input,contactRevision:firstContact.contact.revision}),/pediatrician changed/);
+    assert.equal(messages.length,0);
+
+    const sent=await post("create",{...input,contactRevision:currentContact.contact.revision},caregiver);assert.equal(sent.status,202);
     const extract=()=>new URL(messages.at(-1).text.match(/https:\/\/wilhelmina\.dev\/shared-report#[^\s]+/)[0]);
     const first=extract(),token=new URLSearchParams(first.hash.slice(1)).get("token");
     assert.equal(messages.at(-1).to,input.email);assert.doesNotMatch(messages.at(-1).text,/Synthetic report profile|2020-11-01/);

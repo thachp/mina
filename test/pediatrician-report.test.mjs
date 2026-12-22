@@ -13,7 +13,7 @@ test("Printable pediatrician report uses browser session, exact profile membersh
   let browser;
   try{
     const db=await mf.getD1Database("DB");
-    for(const file of ["0001_auth.sql","0002_events.sql","0003_account_enrollment.sql","0004_email_enrollment.sql","0005_web_only_profiles.sql","0006_profile_mcp_read_access.sql","0007_archived_profiles.sql","0008_care_entry_photos.sql","0009_backup_passkey_proof.sql","0010_event_revisions.sql","0011_profile_deletion.sql","0012_shared_sleep_timers.sql","0013_sleep_timer_recovery.sql","0015_profile_email_invites.sql","0016_report_shares.sql","0017_single_use_report_links.sql"]){
+    for(const file of ["0001_auth.sql","0002_events.sql","0003_account_enrollment.sql","0004_email_enrollment.sql","0005_web_only_profiles.sql","0006_profile_mcp_read_access.sql","0007_archived_profiles.sql","0008_care_entry_photos.sql","0009_backup_passkey_proof.sql","0010_event_revisions.sql","0011_profile_deletion.sql","0012_shared_sleep_timers.sql","0013_sleep_timer_recovery.sql","0015_profile_email_invites.sql","0016_report_shares.sql","0017_single_use_report_links.sql","0018_pediatrician_contact.sql"]){
       const sql=await readFile(new URL("../migrations/"+file,import.meta.url),"utf8");
       for(const stmt of sql.trim().split(/;\s*(?=create |alter |$)/i).filter(x=>x.trim()))await db.prepare(stmt).run();
     }
@@ -71,12 +71,13 @@ test("Printable pediatrician report uses browser session, exact profile membersh
     const chrome=process.env.MINA_CHROME??(process.platform==="darwin"?"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome":chromium.executablePath());
     if(await access(chrome).then(()=>true,()=>false)){
       browser=await chromium.launch({executablePath:chrome,headless:true});
-      const page=await browser.newPage();
+      const page=await browser.newPage();page.setDefaultTimeout(5000);
       // Browser uses the real Worker handler through synthetic intercepted requests only.
       await page.route("**/*",async route=>{
         const url=new URL(route.request().url());
         if(url.origin!==branded)return route.abort();
-        const resp=await get(url.pathname+url.search,owner);
+        const request=route.request();
+        const resp=request.method()==="GET"?await get(url.pathname+url.search,owner):await mf.dispatchFetch(branded+url.pathname+url.search,{method:request.method(),headers:{cookie:owner.cookie,origin:branded,"content-type":"application/json"},body:request.postData()});
         const headers=Object.fromEntries(resp.headers.entries());delete headers["content-encoding"];delete headers["content-length"];
         await route.fulfill({status:resp.status,headers,body:Buffer.from(await resp.arrayBuffer())});
       });
@@ -93,12 +94,20 @@ test("Printable pediatrician report uses browser session, exact profile membersh
       assert.match(await page.locator("#weights").textContent(),/6.7 lb/);
       assert.match(await page.locator("#lengths").textContent(),/20 in · Clinic/);
       assert.equal(await page.locator('a[href^="mailto:"]').count(),0);
+      await page.getByText("Pediatrician contact",{exact:true}).click();
+      await page.getByLabel("Clinician name (optional)").fill("Synthetic doctor");
+      await page.getByLabel("Pediatrician email address",{exact:true}).fill("saved-doctor@example.test");
+      await page.getByRole("button",{name:"Save pediatrician"}).click();
+      await page.getByText("Pediatrician saved.",{exact:true}).waitFor();
+      const savedContact=await db.prepare("SELECT revision FROM profile_pediatrician WHERE child_id=?").bind(id).first();
+      assert.ok(savedContact.revision);
       const shareButton=page.getByRole("button",{name:"Share secure report link"});
       assert.equal(await shareButton.isVisible(),true);
       assert.equal(await page.locator("#secure-share").isVisible(),false);
       await shareButton.click();
       assert.equal(await shareButton.getAttribute("aria-expanded"),"true");
-      assert.equal(await page.getByLabel("Pediatrician email").isVisible(),true);
+      assert.equal(await page.getByLabel("Pediatrician email",{exact:true}).isVisible(),true);
+      assert.equal(await page.getByLabel("Pediatrician email",{exact:true}).inputValue(),"saved-doctor@example.test");
       assert.equal(await page.locator("#share-form input[name=confirmed]").isChecked(),false);
       await shareButton.click();
       assert.equal(await page.locator("#secure-share").isVisible(),false);
@@ -118,10 +127,19 @@ test("Printable pediatrician report uses browser session, exact profile membersh
       await page.goto(draft.href);
       await page.getByRole("heading",{name:"Synthetic report · Care report"}).waitFor();
       await page.getByRole("button",{name:"Send secure link"}).waitFor();
-      assert.equal(await page.getByLabel("Pediatrician email").inputValue(),"doctor@example.test");
+      assert.equal(await page.getByLabel("Pediatrician email",{exact:true}).inputValue(),"doctor@example.test");
       assert.equal(await page.locator("#share-form input[name=confirmed]").isChecked(),false);
       assert.equal(new URL(page.url()).hash,"");
       assert.equal((await db.prepare("SELECT count(*) AS n FROM report_share").first()).n,0);
+      const savedDraft=new URL(branded+"/reports");savedDraft.hash=new URLSearchParams({shareProfile:id,shareFrom:"2020-11-01",shareTo:"2020-11-02",shareEmail:"saved-doctor@example.test",shareContactRevision:savedContact.revision}).toString();
+      await page.goto(savedDraft.href);
+      await page.getByText("Review and confirm to send.",{exact:true}).waitFor();
+      assert.equal(await page.getByLabel("Pediatrician email",{exact:true}).inputValue(),"saved-doctor@example.test");
+      assert.equal(await page.locator("#share-form input[name=confirmed]").isChecked(),false);
+      await db.prepare("DELETE FROM profile_pediatrician WHERE child_id=?").bind(id).run();
+      await page.goto(savedDraft.href);
+      await page.getByText("Saved pediatrician changed. Review the current contact before sending.",{exact:true}).waitFor();
+      assert.equal(await page.getByLabel("Pediatrician email",{exact:true}).inputValue(),"");
       draft.hash=new URLSearchParams({shareProfile:archivedId,shareFrom:"2020-11-01",shareTo:"2020-11-02",shareEmail:"doctor@example.test"}).toString();
       await page.goto(draft.href);
       await page.getByText("Report review unavailable for this account or link.",{exact:true}).waitFor();
