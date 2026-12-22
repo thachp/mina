@@ -97,3 +97,9 @@ fresh browser before relying on it. The confirmation expires after three
 minutes and is single-use; setup leaves the current account and its profile
 memberships unchanged. This does not recover an account if all its passkeys
 are lost and does not replace a database backup.
+
+Recent Care Log entries can be corrected by the profile owner or the person
+who logged them. The primary MCP endpoint offers `edit_event` for the same
+roles on MCP-enabled profiles. Read-only MCP permissions remain read-only.
+Edits keep the event ID and original author, record the previous values,
+and reject stale versions instead of silently overwriting another correction.

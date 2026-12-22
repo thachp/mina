@@ -52,3 +52,14 @@ enrolls a separate authenticator, opens a fresh browser with only that backup,
 then verifies the original account ID and profile membership. Each caregiver
 still needs to enroll and test their own backup. This does not verify loss of
 all keys or a hosted D1 restore.
+
+## Hosted D1 rehearsal
+
+The native Time Travel drill ran against a separate Cloudflare D1 database with
+synthetic records, no public routes, and no access to the live store. A full
+rewind reproduced the risk: it recovered the entries and revived both revoked
+grants. The drill then returned to the newest permission state, restored only
+the accidentally lost entry, and recovered its ID, values and timestamps
+exactly. The revoked caregiver and app could read zero entries, retained access
+still worked, and current grant rows were unchanged. The scratch database was
+removed. Access was verified with hosted SQL, not OAuth against a public Worker.

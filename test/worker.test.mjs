@@ -13,7 +13,7 @@ test("Cloudflare Worker: OAuth and MCP caregiver lifecycle",async()=>{
   const mf=new Miniflare(convertV4MiniflareOptions({modules:true,script:outputFiles[0].text,d1Databases:["DB"],compatibilityDate:"2026-12-17",compatibilityFlags:["nodejs_compat"],bindings:{BASE_URL:base,BETTER_AUTH_SECRET:randomBytes(32).toString("hex"),SETUP_CODE:setup,ALLOW_DCR:"true",MCP_PUBLIC_ORIGIN:branded,MCP_API_ORIGIN:api,ALLOWED_MCP_CALLBACKS:"https://client.example.test/callback"}}));
   try{
     const db=await mf.getD1Database("DB");
-    for(const file of ["0001_auth.sql","0002_events.sql","0003_account_enrollment.sql","0004_email_enrollment.sql","0005_web_only_profiles.sql","0006_profile_mcp_read_access.sql","0007_archived_profiles.sql","0008_care_entry_photos.sql","0009_backup_passkey_proof.sql"]){
+    for(const file of ["0001_auth.sql","0002_events.sql","0003_account_enrollment.sql","0004_email_enrollment.sql","0005_web_only_profiles.sql","0006_profile_mcp_read_access.sql","0007_archived_profiles.sql","0008_care_entry_photos.sql","0009_backup_passkey_proof.sql","0010_event_revisions.sql"]){
       const sql=await readFile(new URL("../migrations/"+file,import.meta.url),"utf8");
       for(const stmt of sql.trim().split(/;\s*(?=create |alter |$)/i).filter(x=>x.trim())) await db.prepare(stmt).run();
     }
@@ -134,6 +134,14 @@ test("Cloudflare Worker: OAuth and MCP caregiver lifecycle",async()=>{
     assert.notEqual(first.isError,true,JSON.stringify(first));
     assert.deepEqual(await tool(caregiverToken,"log_event",ev),first);
     assert.equal((await tool(caregiverToken,"log_event",{...ev,event:{...ev.event,details:{...ev.event.details,consumedMl:60}}})).isError,true);
+    const editable={...ev,idempotencyKey:randomUUID(),event:{...ev.event,occurredAt:"2026-12-17T19:00:00Z"}};
+    const posted=JSON.parse((await tool(caregiverToken,"log_event",editable)).content[0].text);
+    const correction={childId,eventId:posted.eventId,expectedVersion:0,event:{...editable.event,details:{...editable.event.details,consumedMl:65}}};
+    assert.equal((await tool(outsiderApiToken,"edit_event",correction,api)).isError,true);
+    const corrected=JSON.parse((await tool(apiToken,"edit_event",correction,api)).content[0].text);
+    assert.equal(corrected.version,1);
+    assert.equal((await tool(apiToken,"edit_event",correction,api)).isError,true);
+    assert.deepEqual(JSON.parse((await tool(caregiverToken,"log_event",editable)).content[0].text),posted,"A retry of the original entry must not add a duplicate");
     const withPhoto=await tool(ownerApiToken,"log_event",{...ev,idempotencyKey:randomUUID(),event:{kind:"sleep",occurredAt:"2026-12-18T19:00:00Z",details:{}},attachImage:true},api);
     assert.notEqual(withPhoto.isError,true,JSON.stringify(withPhoto));
     const {eventId:photoId,uploadUrl}=JSON.parse(withPhoto.content[0].text);
@@ -196,6 +204,7 @@ test("Cloudflare Worker: OAuth and MCP caregiver lifecycle",async()=>{
     assert.ok((await check(await webPost("/log/connections",{childId},owner.cookie),200)).connections.some(c=>c.id===client.client_id&&c.enabled));
     const opted=await tool(ownerApiToken,"query_events",{...q,kind:undefined},api);
     assert.notEqual(opted.isError,true,JSON.stringify(opted));
+    assert.equal((await tool(ownerApiToken,"edit_event",{...correction,eventId:written.eventId},api)).isError,true,"An opted-in browser-only profile remains read-only");
     assert.equal(JSON.parse(opted.content[0].text).events.length,5);
     assert.ok(JSON.parse((await tool(ownerApiToken,"list_children",{},api)).content[0].text).some(c=>c.id===childId));
     assert.equal((await tool(ownerApiToken,"log_event",webEv,api)).isError,true);
@@ -206,10 +215,19 @@ test("Cloudflare Worker: OAuth and MCP caregiver lifecycle",async()=>{
     // This disposable D1 database never exports auth or access state.
     const fullQuery={...q,kind:undefined};
     const checkpoint=(await db.prepare("SELECT * FROM event WHERE child_id=? ORDER BY id").bind(childId).all()).results;
-    const expectedTimeline=await check(await webPost("/log/query",fullQuery,owner.cookie),200);
+    const lostId=checkpoint.find(e=>e.id!==written.eventId).id;
+
     await check(await webPost("/log/mcp-access",{...optIn,enabled:false},owner.cookie),200);
     assert.equal((await tool(ownerApiToken,"query_events",q,api)).isError,true);
     await check(await webPost("/log/query",q,owner.cookie),200);
+    const browserEdit={childId,eventId:written.eventId,expectedVersion:0,event:{...webEv.event,details:{...webEv.event.details,consumedMl:5}}};
+    await check(await webPost("/log/edit",browserEdit,outsider.cookie),403);
+    await check(await webPost("/log/edit",browserEdit,owner.cookie),200);
+    await check(await webPost("/log/edit",browserEdit,caregiver.cookie),409);
+    const recoveredAfterEdit=await check(await webPost("/log/query",q,owner.cookie),200);
+    assert.equal(recoveredAfterEdit.events.find(e=>e.id===written.eventId).details.consumedMl,5);
+    assert.equal((await db.prepare("SELECT json_extract(old_details,'$.consumedMl') AS amount FROM event_revision WHERE event_id=?").bind(written.eventId).first()).amount,0);
+    const editedTimeline=await check(await webPost("/log/query",fullQuery,owner.cookie),200);
     await check(await post("/manage/children/"+childId+"/revoke",{accountId:caregiver.id},owner.cookie),200);
     assert.equal((await tool(caregiverToken,"query_events",q)).isError,true);
     assert.equal((await tool(caregiverToken,"log_event",ev)).isError,true);
@@ -222,16 +240,16 @@ test("Cloudflare Worker: OAuth and MCP caregiver lifecycle",async()=>{
     // Simulate an accidental missing care entry, not an intended deletion.
     // Recover only its data into the current schema. No older membership,
     // invitation, OAuth consent, session or MCP grant tables are imported.
-    await db.prepare("DELETE FROM event WHERE child_id=? AND id=?").bind(childId,written.eventId).run();
+    await db.prepare("DELETE FROM event WHERE child_id=? AND id=?").bind(childId,lostId).run();
     const afterLoss=await check(await webPost("/log/query",fullQuery,owner.cookie),200);
-    assert.ok(!afterLoss.events.some(e=>e.id===written.eventId));
-    const recovered=checkpoint.find(e=>e.id===written.eventId);
+    assert.ok(!afterLoss.events.some(e=>e.id===lostId));
+    const recovered=checkpoint.find(e=>e.id===lostId);
     assert.ok(recovered);
     const restore=()=>db.prepare("INSERT INTO event (id,child_id,actor_id,kind,occurred_at,recorded_at,key,details) VALUES (?,?,?,?,?,?,?,?) ON CONFLICT DO NOTHING")
       .bind(recovered.id,recovered.child_id,recovered.actor_id,recovered.kind,recovered.occurred_at,recovered.recorded_at,recovered.key,recovered.details).run();
     assert.equal((await restore()).meta.changes,1);
     assert.equal((await restore()).meta.changes,0);
-    assert.deepEqual(await check(await webPost("/log/query",fullQuery,owner.cookie),200),expectedTimeline);
+    assert.deepEqual(await check(await webPost("/log/query",fullQuery,owner.cookie),200),editedTimeline);
     await check(await webPost("/log/query",fullQuery,caregiver.cookie),403);
     assert.equal((await tool(ownerApiToken,"query_events",fullQuery,api)).isError,true);
     assert.ok(!JSON.parse((await tool(ownerApiToken,"list_children",{},api)).content[0].text).some(c=>c.id===childId));

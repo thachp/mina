@@ -1,5 +1,5 @@
 import {tracker,Failure} from "./store.ts";
-import {heading,navigation,styleRoute} from "./shell.ts";
+import {footer,heading,navigation,styleRoute} from "./shell.ts";
 import {carePreferencesJs} from "./browser-prefs.ts";
 import {carePhoto} from "./care-photos.ts";
 
@@ -25,13 +25,13 @@ const html='<!doctype html><html lang="en"><meta charset="utf-8"><meta name="vie
 '<fieldset id="weight" hidden disabled><legend>Weight</legend><label>Value <input name="value" type="number" inputmode="decimal" min="0.01" step="any" max="500" required></label><label>Unit <select name="unit"><option>lb</option><option>oz</option><option>kg</option></select></label></fieldset>'+
 '<button>Save event</button></form><p id="entry-status" role="status"></p></section>'+
 '<section id="timeline" hidden aria-labelledby="timeline-heading"><h2 id="timeline-heading">Recent entries</h2><p id="timezone"></p><p id="photo-status" role="status"></p><ol id="events"></ol><button type="button" id="more" hidden>Show older entries</button></section><p class="care-footer"><button type="button" id="signout">Sign out</button></p>'+
-'</main></body>';
+'</main>'+footer(true)+'</body></html>';
 
 const style=`
  .care-main>section{margin:.85rem 0;padding:clamp(.85rem,2.6vw,1.3rem);background:var(--surface);border:1px solid var(--line);border-radius:var(--radius)}
 form{display:grid;gap:.65rem} label{display:grid;gap:.25rem;font-weight:600} label:has(input[type=checkbox]){display:flex;align-items:flex-start;gap:.6rem}
 fieldset{display:grid;gap:.65rem;border:1px solid #d8dfd3;border-radius:8px;margin:0;padding:.75rem;min-width:0}
-.care-selectors{display:grid;gap:.45rem 1rem;grid-template-columns:minmax(0,2fr) minmax(0,1fr)}.care-selectors select{width:100%;min-width:0}.care-selectors label{font-size:.85rem;color:var(--muted)}@media(max-width:410px){.care-selectors{grid-template-columns:minmax(0,1fr)}}form button{justify-self:start}.care-footer{margin-top:1.4rem}.care-footer button{background:transparent;color:var(--green-dark);border-color:var(--line)}
+.care-selectors{display:grid;gap:.45rem 1rem;grid-template-columns:minmax(0,2fr) minmax(0,1fr)}.care-selectors select{width:100%;min-width:0}.care-selectors label{font-size:.85rem;color:var(--muted)}@media(max-width:410px){.care-selectors{grid-template-columns:minmax(0,1fr)}}form button{justify-self:start}.entry-editor{margin:.6rem 0;border:1px solid var(--line);padding:.55rem .7rem;border-radius:.65rem}.edit-actions{display:flex;gap:.5rem;flex-wrap:wrap}.edit-actions button[type=button]{background:transparent;color:var(--green-dark);border-color:var(--line)}.edited-badge{margin-left:.55rem;font-size:.73rem;color:var(--muted);border:1px solid var(--line);padding:.1rem .3rem;border-radius:.4rem}.care-footer{margin-top:1.4rem}.care-footer button{background:transparent;color:var(--green-dark);border-color:var(--line)}
 input[type=checkbox]{margin-top:.32rem;width:1.15rem;height:1.15rem;flex-shrink:0}
 summary{cursor:pointer;color:#236044;font-weight:650} details{margin-top:1rem} details form{margin-top:.65rem}
 .entry-photo{display:block;max-width:min(100%,18rem);height:auto;margin:.5rem 0;border-radius:8px}.photo-controls{display:grid;gap:.4rem;margin:.5rem 0}
@@ -146,6 +146,57 @@ function describe(e){
   if(e.kind==="weight")return "Weight: "+weightText(d.value,d.unit,unitMode);
   return "Observation";
 }
+function editControls(e,p){
+  const menu=document.createElement("details"),summary=document.createElement("summary"),form=document.createElement("form"),status=document.createElement("p");
+  menu.className="entry-editor";summary.textContent="Edit entry";status.setAttribute("role","status");
+  menu.append(summary,form);const fields={};
+  const base={...e.details},originMode=unitMode;
+  const local=iso=>{if(!iso)return "";const d=new Date(iso);return new Date(d.getTime()-d.getTimezoneOffset()*60_000).toISOString().slice(0,19);};
+  function field(key,title,value,type,options){
+    const label=document.createElement("label");label.textContent=title;
+    const input=document.createElement(options?"select":"input");
+    if(options)input.replaceChildren(...options.map(([v,t])=>new Option(t,v)));
+    else{input.type=type;if(type==="number"){input.step="any";input.min="0";input.inputMode="decimal";}if(type==="datetime-local")input.step="1";}
+    input.name=key;input.value=value??"";fields[key]={input,initial:input.value};
+    label.append(input);form.append(label);return input;
+  }
+  field("occurredAt","When (this device’s time zone)",local(e.occurredAt),"datetime-local").required=true;
+  const volume=originMode==="metric"?"mL":"fl oz",weightUnit=originMode==="metric"?"kg":"lb";
+  const shown=v=>v==null?"":originMode==="metric"?v:Number((v/milliLitersPerFluidOunce).toFixed(6));
+  if(e.kind==="feeding"){
+    field("offeredMl","Offered ("+volume+")",shown(base.offeredMl),"number");
+    field("consumedMl","Drank ("+volume+")",shown(base.consumedMl),"number");
+    field("certainty","Amount certainty",base.certainty,undefined,[["measured","Measured"],["estimated","Estimated"],["unknown","Unknown"]]);
+  }
+  if(e.kind==="diaper")field("type","Diaper type",base.type,undefined,[["wet","Wet"],["soiled","Soiled"],["both","Both"]]);
+  if(e.kind==="sleep")field("endedAt","Ended (this device’s time zone)",local(base.endedAt),"datetime-local");
+  if(e.kind==="weight")field("value","Weight ("+weightUnit+")",Number(weightFromKg(weightToKg(base.value,base.unit),weightUnit).toFixed(6)),"number").required=true;
+  const actions=document.createElement("div"),save=document.createElement("button"),cancel=document.createElement("button");
+  actions.className="edit-actions";save.textContent="Save correction";cancel.type="button";cancel.textContent="Cancel";cancel.addEventListener("click",()=>{for(const f of Object.values(fields))f.input.value=f.initial;menu.open=false;});
+  actions.append(save,cancel);form.append(actions,status);
+  form.addEventListener("submit",async ev=>{
+    ev.preventDefault();if(save.disabled)return;
+    const changed=k=>fields[k]&&fields[k].input.value!==fields[k].initial;
+    const val=k=>fields[k].input.value;
+    const times=k=>val(k)?new Date(val(k)).toISOString():undefined;
+    const details={...base};
+    if(e.kind==="feeding"){
+      for(const k of ["offeredMl","consumedMl"])if(changed(k))details[k]=val(k)===""?undefined:Number((Number(val(k))*(originMode==="metric"?1:milliLitersPerFluidOunce)).toFixed(6));
+      if(details.consumedMl===undefined)details.certainty="unknown";
+      else if(changed("certainty")||details.certainty==="unknown")details.certainty=val("certainty");
+    }
+    if(e.kind==="diaper"&&changed("type"))details.type=val("type");
+    if(e.kind==="sleep"&&changed("endedAt"))details.endedAt=times("endedAt");
+    if(e.kind==="weight"&&changed("value")){details.value=Number(val("value"));details.unit=weightUnit;}
+    save.disabled=true;status.textContent="";
+    try{
+      const r=await run("edit",{childId:p.id,eventId:e.id,expectedVersion:e.version,event:{kind:e.kind,occurredAt:changed("occurredAt")?times("occurredAt"):e.occurredAt,details}});
+      message($("entry-status"),r.updated?"Correction saved.":"No changes to save.");await timeline();
+    }catch(err){status.textContent=err.message;}
+    finally{save.disabled=false;}
+  });
+  return menu;
+}
 async function timeline(reset=true){
   const p=active();
   if(!p?.webOnly)return;
@@ -160,9 +211,11 @@ async function timeline(reset=true){
     when.dateTime=e.occurredAt;when.textContent=format.format(new Date(e.occurredAt));
     what.textContent=describe(e);
     li.append(when,what);
+    if(e.version>0){const badge=document.createElement("span");badge.className="edited-badge";badge.textContent="Edited";li.append(badge);}
     if(e.kind==="sleep"&&e.details.endedAt){
       const end=document.createElement("span");end.textContent=" · Ended "+format.format(new Date(e.details.endedAt));li.append(end);
     }
+    if(e.canEdit)li.append(editControls(e,p));
     li.append(photoControls(e,timeline));events.append(li);
   }
   if(reset&&!result.events.length){const li=document.createElement("li");li.textContent="Nothing logged in this period.";events.append(li);}
@@ -280,7 +333,7 @@ export async function careLog(request:Request,db:D1Database,getActor:()=>Promise
       LEFT JOIN care_entry_photo p ON p.event_id=e.id WHERE e.id=? AND c.archived_at IS NULL AND m.actor_id=?`).bind(eventId,actor).first();
     if(!row)return json({error:"Care entry unavailable"},404);
     if(info)return json({hasPhoto:!!row.hasPhoto,canRemovePhoto:!!row.canRemovePhoto});
-    return new Response('<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Wilhelmina · Care photo</title><link rel="stylesheet" href="'+styleRoute+'"><link rel="stylesheet" href="/log/style.css"><script src="/log/attach.js" defer></script>'+navigation("log")+'<main class="care-main">'+heading("Care entry photo","DAILY CARE","Optional attachment") +'<section><p>Optional. This photo will be stored in Mina and is visible to signed-in caregivers on this profile. It is not sent to your MCP app.</p><div id="attach-photo" data-event-id="'+eventId+'"></div><p id="photo-status" role="status"></p><p><a href="/log">Back to the care log</a></p></section></main>',{headers:{...privateHeaders,"Content-Type":"text/html;charset=utf-8","Content-Security-Policy":csp}});
+    return new Response('<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Wilhelmina · Care photo</title><link rel="stylesheet" href="'+styleRoute+'"><link rel="stylesheet" href="/log/style.css"><script src="/log/attach.js" defer></script>'+navigation("log")+'<main class="care-main">'+heading("Care entry photo","DAILY CARE","Optional attachment") +'<section><p>Optional. This photo will be stored in Mina and is visible to signed-in caregivers on this profile. It is not sent to your MCP app.</p><div id="attach-photo" data-event-id="'+eventId+'"></div><p id="photo-status" role="status"></p><p><a href="/log">Back to the care log</a></p></section></main>'+footer(true),{headers:{...privateHeaders,"Content-Type":"text/html;charset=utf-8","Content-Security-Policy":csp}});
   }
   const photo=path.match(/^\/log\/photo\/([a-f0-9-]{36})$/i);
   if(photo&&["GET","POST","DELETE"].includes(request.method)){
@@ -289,7 +342,7 @@ export async function careLog(request:Request,db:D1Database,getActor:()=>Promise
     if(!actor)return json({error:"Sign in first"},401);
     return await carePhoto(request,db,actor,photo[1]);
   }
-  if(request.method!=="POST"||!["/log/profiles","/log/query","/log/record","/log/protect","/log/connections","/log/mcp-access","/log/create","/log/sign-out"].includes(path))return json({error:"Not found"},404);
+  if(request.method!=="POST"||!["/log/profiles","/log/query","/log/record","/log/edit","/log/protect","/log/connections","/log/mcp-access","/log/create","/log/sign-out"].includes(path))return json({error:"Not found"},404);
   if(request.headers.get("Origin")!==url.origin)return json({error:"Origin denied"},403);
   const actor=await getActor();
   if(!actor)return json({error:"Sign in first"},401);
@@ -317,6 +370,7 @@ export async function careLog(request:Request,db:D1Database,getActor:()=>Promise
   if(path==="/log/connections")return json(await t.connections(input?.childId));
   if(path==="/log/mcp-access")return json(await t.setConnection(input));
   if(path==="/log/create")return json(await t.create(input),201);
+  if(path==="/log/edit")return json(await t.edit(input));
   if(path==="/log/record"){
     if(!["feeding","diaper","sleep","weight"].includes(input?.event?.kind))throw new Failure(400,"Choose a supported event.");
     return json(await t.log(input),201);

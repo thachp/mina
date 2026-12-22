@@ -11,16 +11,16 @@ const drink = z.object({
 }).strict().refine(d => (d.consumedMl === undefined) === (d.certainty === "unknown"), "Set consumed amount only if measured or estimated")
   .refine(d => d.offeredMl == null || d.consumedMl == null || d.consumedMl <= d.offeredMl, "Consumed cannot exceed offered");
 const time = { occurredAt: instant };
-export const eventInput = z.object({
-  childId: uuid, idempotencyKey: uuid,
-  event: z.discriminatedUnion("kind", [
+const careEvent=z.discriminatedUnion("kind", [
     z.object({...time,kind:z.literal("feeding"),details:drink}).strict(),
     z.object({...time,kind:z.literal("diaper"),details:z.object({type:z.enum(["wet","soiled","both"])}).strict()}).strict(),
     z.object({...time,kind:z.literal("sleep"),details:z.object({endedAt:instant.optional()}).strict()}).strict(),
     z.object({...time,kind:z.literal("weight"),details:z.object({value:z.number().positive().max(500),unit:z.enum(["kg","lb","oz"])}).strict()}).strict(),
     z.object({...time,kind:z.literal("observation"),details:z.object({note:z.string().trim().min(1).max(500)}).strict()}).strict(),
-  ]),
-}).strict().refine(({event:e}) => e.kind !== "sleep" || !e.details.endedAt || e.details.endedAt > e.occurredAt, "Sleep end must follow start");
+  ]);
+const validSleep=({event:e}:{event:z.infer<typeof careEvent>})=>e.kind!=="sleep"||!e.details.endedAt||e.details.endedAt>e.occurredAt;
+export const eventInput = z.object({childId:uuid,idempotencyKey:uuid,event:careEvent}).strict().refine(validSleep,"Sleep end must follow start");
+export const editInput = z.object({childId:uuid,eventId:uuid,expectedVersion:z.number().int().min(0).max(1_000_000),event:careEvent}).strict().refine(validSleep,"Sleep end must follow start");
 export const mcpEventInput=eventInput.safeExtend({attachImage:z.boolean().optional()});
 export const photoInput=z.object({eventId:uuid}).strict();
 export const queryInput = z.object({
@@ -39,7 +39,7 @@ const digest = async (x: string) => Array.from(new Uint8Array(await crypto.subtl
 export class Failure extends Error { readonly status: number; constructor(status: number,message: string){super(message);this.status=status;} }
 const deny = () => new Failure(403,"Access denied");
 interface EventRow {
-  id: string; kind: string; occurred_at: string; recorded_at: string; actor_id: string; details: string; has_photo?: number; remove_photo?: number;
+  id: string; kind: string; occurred_at: string; recorded_at: string; actor_id: string; details: string; has_photo?: number; remove_photo?: number; version?: number; can_edit?: number;
 }
 export function tracker(db: D1Database, actor: string, channel:"manage"|"mcp"|"web"="manage",connection=""){
   const stmt = (sql: string,...args: (string | number)[])=>db.prepare(sql).bind(...args);
@@ -54,6 +54,9 @@ export function tracker(db: D1Database, actor: string, channel:"manage"|"mcp"|"w
   const readMode=channel==="mcp"&&connection?active+` AND (c.web_only=0 OR (${readGrant}))`:mode;
   const readArgs=channel==="mcp"&&connection?[connection,connection]:[];
   const access=(childCondition:string,reading=false)=>"EXISTS(SELECT 1 FROM membership m JOIN child c ON c.id=m.child_id WHERE "+childCondition+" AND m.actor_id=?"+(reading?readMode:mode)+")";
+  const versionSql="COALESCE((SELECT MAX(r.version) FROM event_revision r WHERE r.event_id=event.id),0)";
+  const editAccess=`EXISTS(SELECT 1 FROM membership m JOIN child c ON c.id=m.child_id
+    WHERE m.child_id=event.child_id AND m.actor_id=? AND (m.role='owner' OR event.actor_id=m.actor_id)${mode})`;
   return {
     async list(){
       const state=channel==="mcp"?"":",c.web_only AS webOnly";
@@ -169,12 +172,35 @@ export function tracker(db: D1Database, actor: string, channel:"manage"|"mcp"|"w
       const payload=JSON.stringify(details), rowId=id();
       const [,found]=await db.batch([
         stmt("INSERT INTO event SELECT ?,?,?,?,?,?,?,? WHERE "+access("m.child_id=?")+" ON CONFLICT(child_id,actor_id,key) DO NOTHING",rowId,childId,actor,kind,occurredAt,new Date().toISOString(),key,payload,childId,actor),
-        stmt("SELECT id,kind,occurred_at,details FROM event WHERE child_id=? AND actor_id=? AND key=? AND "+access("m.child_id=?"),childId,actor,key,childId,actor)
+        stmt("SELECT id,kind,COALESCE((SELECT old_occurred_at FROM event_revision WHERE event_id=event.id AND version=1),occurred_at) AS occurred_at,COALESCE((SELECT old_details FROM event_revision WHERE event_id=event.id AND version=1),details) AS details FROM event WHERE child_id=? AND actor_id=? AND key=? AND "+access("m.child_id=?"),childId,actor,key,childId,actor)
       ]);
       const row=found.results[0] as EventRow | undefined;
       if(!row) throw deny();
       if(row.kind!==kind || row.occurred_at!==occurredAt || row.details!==payload) throw new Failure(409,"That logging key belongs to a different event");
       return {eventId:row.id,occurredAt};
+    },
+    async edit(input:unknown){
+      if(channel!=="web"&&!(channel==="mcp"&&connection))throw deny();
+      const {childId,eventId,expectedVersion,event:{kind,occurredAt,details}}=editInput.parse(input);
+      if(channel==="web"&&kind==="observation")throw deny();
+      const revision=id(),payload=JSON.stringify(details),now=new Date().toISOString();
+      const match="id=? AND child_id=? AND "+editAccess;
+      const [prior,change,known]=await db.batch<EventRow>([
+        stmt(`INSERT INTO event_revision(revision_id,event_id,version,old_occurred_at,old_details,changed_at,changed_by)
+          SELECT ?,id,?+1,occurred_at,details,?,? FROM event WHERE ${match}
+          AND kind=? AND ${versionSql}=? AND (occurred_at<>? OR details<>?)
+          RETURNING event_id AS id`,revision,expectedVersion,now,actor,eventId,childId,actor,kind,expectedVersion,occurredAt,payload),
+        stmt(`UPDATE event SET occurred_at=?,details=? WHERE ${match}
+          AND EXISTS(SELECT 1 FROM event_revision r WHERE r.revision_id=? AND r.event_id=event.id)
+          RETURNING id`,occurredAt,payload,eventId,childId,actor,revision),
+        stmt(`SELECT kind,occurred_at,details,${versionSql} AS version FROM event WHERE ${match}`,eventId,childId,actor)
+      ]);
+      if(prior.results.length&&change.results.length)return {eventId,version:expectedVersion+1,updated:true};
+      const current=known.results[0];
+      if(!current)throw deny();
+      if(current.kind!==kind)throw new Failure(400,"An edit cannot change the event type.");
+      if(current.version!==expectedVersion)throw new Failure(409,"This entry changed since you opened it. Refresh and review it before editing.");
+      return {eventId,version:expectedVersion,updated:false};
     },
     async query(input: unknown){
       const q=queryInput.parse(input);
@@ -185,15 +211,16 @@ export function tracker(db: D1Database, actor: string, channel:"manage"|"mcp"|"w
       if(q.cursor){filter+=descending?" AND (occurred_at,id)<(?,?)":" AND (occurred_at,id)>(?,?)";args.push(q.cursor.at,q.cursor.id);}
       const photos=channel==="web"?`,EXISTS(SELECT 1 FROM care_entry_photo p WHERE p.event_id=event.id) AS has_photo,
         EXISTS(SELECT 1 FROM care_entry_photo p JOIN membership m ON m.child_id=event.child_id
-          WHERE p.event_id=event.id AND m.actor_id=? AND (p.uploader_id=m.actor_id OR m.role='owner')) AS remove_photo`:"";
+          WHERE p.event_id=event.id AND m.actor_id=? AND (p.uploader_id=m.actor_id OR m.role='owner')) AS remove_photo,
+         ${editAccess} AS can_edit`:"";
       const [permission,data]=await db.batch([
         stmt("SELECT c.timezone FROM membership m JOIN child c ON c.id=m.child_id WHERE m.child_id=? AND m.actor_id=?"+readMode,q.childId,actor,...readArgs),
-        stmt("SELECT id,kind,occurred_at,recorded_at,actor_id,details"+photos+" FROM event WHERE child_id=? AND occurred_at>=? AND occurred_at<? AND "+access("m.child_id=event.child_id",true)+filter+(descending?" ORDER BY occurred_at DESC,id DESC LIMIT ?":" ORDER BY occurred_at,id LIMIT ?"),...(channel==="web"?[actor]:[]),...args,q.limit+1)
+        stmt("SELECT id,kind,occurred_at,recorded_at,actor_id,details,"+versionSql+" AS version"+photos+" FROM event WHERE child_id=? AND occurred_at>=? AND occurred_at<? AND "+access("m.child_id=event.child_id",true)+filter+(descending?" ORDER BY occurred_at DESC,id DESC LIMIT ?":" ORDER BY occurred_at,id LIMIT ?"),...(channel==="web"?[actor,actor]:[]),...args,q.limit+1)
       ]);
       if(!permission.results.length) throw deny();
       const page=(data.results as unknown as EventRow[]).slice(0,q.limit);
       const last=page.at(-1);
-      return {timezone:(permission.results[0] as {timezone: string}).timezone,events:page.map(e=>({id:e.id,kind:e.kind,occurredAt:e.occurred_at,recordedAt:e.recorded_at,recordedBy:e.actor_id,details:JSON.parse(e.details),...(channel==="web"?{hasPhoto:!!e.has_photo,canRemovePhoto:!!e.remove_photo}:{})})),nextCursor:last&&data.results.length>q.limit?{at:last.occurred_at,id:last.id}:null};
+      return {timezone:(permission.results[0] as {timezone: string}).timezone,events:page.map(e=>({id:e.id,kind:e.kind,occurredAt:e.occurred_at,recordedAt:e.recorded_at,recordedBy:e.actor_id,version:e.version,details:JSON.parse(e.details),...(channel==="web"?{hasPhoto:!!e.has_photo,canRemovePhoto:!!e.remove_photo,canEdit:!!e.can_edit&&e.kind!=="observation"}:{})})),nextCursor:last&&data.results.length>q.limit?{at:last.occurred_at,id:last.id}:null};
     }
   };
 }

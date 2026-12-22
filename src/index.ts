@@ -9,8 +9,8 @@ import {oauthProviderAuthServerMetadata} from "@better-auth/oauth-provider";
 import {createMcpHandler,McpServer} from "@modelcontextprotocol/server";
 import {D1Dialect} from "kysely-d1";
 import {ZodError} from "zod";
-import {tracker,eventInput,mcpEventInput,photoInput,queryInput,profileInput,inviteInput,archiveInput,acceptInput,Failure} from "./store.ts";
-import {heading,navigation,shellStyle,styleRoute} from "./shell.ts";
+import {tracker,eventInput,editInput,mcpEventInput,photoInput,queryInput,profileInput,inviteInput,archiveInput,acceptInput,Failure} from "./store.ts";
+import {footer,heading,navigation,shellStyle,styleRoute} from "./shell.ts";
 import {dashboard} from "./dashboard.ts";
 import {careLog} from "./care-log.ts";
 
@@ -106,6 +106,8 @@ function handlerFor(db: D1Database,actor: string,connection: string,web:string){
     });
     server.registerTool("query_events",{description:"Read events in a bounded inclusive-start, exclusive-end time range. Use the profile timezone for local days and follow cursors for totals. Separate estimated and unknown amounts from measured consumption. No entries means nothing was logged.",inputSchema:queryInput,annotations:{readOnlyHint:true,openWorldHint:false}},x=>toolResult(t.query(x)));
     if(connection){
+      server.registerTool("edit_event",{description:"Correct an existing care event only when explicitly requested. First query the exact event, use its current version as expectedVersion, and pass its complete event values with only requested changes. Keep the event type and any unchanged details. The owner or original author can edit MCP-enabled profiles; private browser profiles are read-only via MCP. Do not overwrite a concurrent edit.",inputSchema:editInput,annotations:{readOnlyHint:false,destructiveHint:true,idempotentHint:false,openWorldHint:false}},x=>toolResult(t.edit(x)));
+
       server.registerTool("attach_image",{description:"On explicit request, prepare a private browser upload link for one existing care entry. This tool never transfers or retrieves an image. The caregiver signs into Mina and chooses the optional photo there; do not claim a photo was saved until they confirm.",inputSchema:photoInput,annotations:{readOnlyHint:true,openWorldHint:false}},x=>toolResult(t.photoLink(x,web)));
       const privateProfiles=tracker(db,actor,"web");
       server.registerTool("create_profile",{description:"Only on explicit request, create a private browser-only profile under this caregiver account. Ask for a label and IANA time zone; do not guess. The app does not get access to the profile or its records. Do not retry automatically.",inputSchema:profileInput,annotations:{readOnlyHint:false,destructiveHint:false,idempotentHint:false,openWorldHint:false}},x=>toolResult(privateProfiles.create(x).then(({childId})=>({childId,visibility:"web-only",manageUrl:new URL("/manage",web).href}))));
@@ -123,7 +125,7 @@ const form=(name:string,body:string,inviteOrigin:string,compatibilityOrigin="",m
   (manage?heading("Manage","FAMILY SETTINGS","Manage profiles, invitations, and who can view the care log."):heading(name,"WILHELMINA",""))+
   (manage?body:'<section class="panel">'+body+'</section>')+
   '<p id="status" role="status"></p>'+(compatibilityOrigin?'<p id="compatibility" hidden><a id="compatibility-link">Use the original sign-in address instead</a></p>':'')+
-  '</main><script src="/ui.js" defer></script></body></html>',{headers:pageHeaders});
+  '</main>'+footer(manage,inviteOrigin)+'<script src="/ui.js" defer></script></body></html>',{headers:pageHeaders});
 
 const passwordLogin='<form id="login"><label>Email <input name="email" type="email" required></label><br><label>Password <input name="password" type="password" required minlength="12"></label><br><button>Sign in</button></form>';
 const htmlLogin='<p>Use your existing Mina passkey. If this is your first visit, open your private account invitation first.</p><form id="passkey-login"><button>Sign in with a passkey</button></form>';
@@ -262,18 +264,22 @@ export default {async fetch(request: Request,env: Env){
     const url=new URL(request.url), origin=originOf(env), branded=brandedOrigins(env), path=url.pathname;
     if(url.origin!==origin && !branded.has(url.origin)) return json({error:"Unknown host"},404);
     if(path===styleRoute&&request.method==="GET")return shellStyle();
-    const issuer=betterAuth(authOptions(env)), resource=url.origin+"/mcp", web=browserOrigin(env);
+    const resource=url.origin+"/mcp", web=browserOrigin(env);
+    // Initialize at most one issuer per request, and only for paths that need it.
+    const buildIssuer=()=>betterAuth(authOptions(env));
+    let issuer:ReturnType<typeof buildIssuer>|undefined;
+    const oauth=()=>issuer??=buildIssuer();
     if(url.origin===origin&&path==="/.well-known/webauthn"&&request.method==="GET"){
       return json({origins:web===origin?[]:[web]});
     }
-    if(url.origin===origin&&path==="/.well-known/oauth-authorization-server/api/auth") return oauthProviderAuthServerMetadata(issuer)(request);
+    if(url.origin===origin&&path==="/.well-known/oauth-authorization-server/api/auth") return oauthProviderAuthServerMetadata(oauth())(request);
     if(path==="/.well-known/oauth-protected-resource/mcp"||path==="/.well-known/oauth-protected-resource"){
       return json({resource,authorization_servers:[origin+"/api/auth"],scopes_supported:[scope],bearer_methods_supported:["header"]});
     }
     if(path==="/mcp"){
       if(request.headers.has("Origin")&&request.headers.get("Origin")!==url.origin) return json({error:"Origin denied"},403);
       if(request.method!=="POST") return new Response(null,{status:405,headers:{Allow:"POST"}});
-      return await requireMcpAuth(issuer,(req,claims)=>typeof claims.sub==="string"
+      return await requireMcpAuth(oauth(),(req,claims)=>typeof claims.sub==="string"
         ?handlerFor(env.DB,claims.sub,env.MCP_API_ORIGIN && url.origin===new URL(env.MCP_API_ORIGIN).origin && typeof claims.azp==="string"?claims.azp:"",web).fetch(req):json({error:"Unknown account"},401),{resource,requiredScopes:[scope]})(request);
     }
     if(url.origin!==origin){
@@ -281,7 +287,7 @@ export default {async fetch(request: Request,env: Env){
       // The new hostname is a distinct OAuth resource, not a token-forwarding alias.
       if(request.method==="GET"&&path==="/"){
         const primary=env.MCP_API_ORIGIN?new URL(env.MCP_API_ORIGIN).origin+"/mcp":resource;
-        return new Response('<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Wilhelmina</title><link rel="stylesheet" href="'+styleRoute+'"><body>'+navigation(undefined,web)+'<main class="account-page">'+heading("Private care, together","WILHELMINA","A shared care log for family and caregivers.")+'<section class="panel"><p><a href="'+web+'/dashboard">Open the dashboard</a> · <a href="'+web+'/log">Open the care log</a></p><p>MCP endpoint: <code>'+primary+'</code></p></section></main></body></html>',{headers:pageHeaders});
+        return new Response('<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Wilhelmina</title><link rel="stylesheet" href="'+styleRoute+'"><body>'+navigation(undefined,web)+'<main class="account-page">'+heading("Private care, together","WILHELMINA","A shared care log for family and caregivers.")+'<section class="panel"><p><a href="'+web+'/dashboard">Open the dashboard</a> · <a href="'+web+'/log">Open the care log</a></p><p>MCP endpoint: <code>'+primary+'</code></p></section></main>'+footer(false,web)+'</body></html>',{headers:pageHeaders});
       }
       if(url.origin!==web){
         if(request.method==="GET"&&(path==="/sign-in"||path==="/manage")){
@@ -295,23 +301,25 @@ export default {async fetch(request: Request,env: Env){
         return json({error:"Not found"},404);
     }
     const actionOrigin=url.origin;
-    const auth=actionOrigin===origin?issuer:betterAuth({...commonAuthOptions(env,actionOrigin),plugins:[browserPasskey(env,actionOrigin)]});
+    const buildBrowserAuth=()=>betterAuth({...commonAuthOptions(env,actionOrigin),plugins:[browserPasskey(env,actionOrigin)]});
+    let browserAuth:ReturnType<typeof buildBrowserAuth>|undefined;
+    const auth=()=>actionOrigin===origin?oauth():browserAuth??=buildBrowserAuth();
     const page=(title:string,body:string,manage=false)=>form(title,body,web,actionOrigin===origin?"":origin,manage);
     if(["/dashboard","/dashboard.css","/dashboard.js","/dashboard/profiles","/dashboard/data"].includes(path)){
       if(actionOrigin!==web)return json({error:"Use the branded dashboard"},404);
-      return await dashboard(request,env.DB,async()=>{const session=await auth.api.getSession({headers:request.headers});return session?.user.id??null;});
+      return await dashboard(request,env.DB,async()=>{const session=await auth().api.getSession({headers:request.headers});return session?.user.id??null;});
     }
     if(path==="/log"||path.startsWith("/log/")){
       if(actionOrigin!==web)return json({error:"Use the branded care log"},404);
       return await careLog(request,env.DB,
-        async()=>{const session=await auth.api.getSession({headers:request.headers});return session?.user.id??null;},
-        ()=>auth.handler(new Request(actionOrigin+"/api/auth/sign-out",request)));
+        async()=>{const session=await auth().api.getSession({headers:request.headers});return session?.user.id??null;},
+        ()=>auth().handler(new Request(actionOrigin+"/api/auth/sign-out",request)));
     }
     if(path==="/api/auth/sign-up/email") return json({error:"Use account setup"},404);
     if(path==="/api/auth/passkey/generate-register-options") return json({error:"Use a private account invitation"},404);
     if(path==="/passkey/enroll/options"&&request.method==="POST"){
       if(request.headers.get("Origin")!==actionOrigin) return json({error:"Origin denied"},403);
-      const session=await auth.api.getSession({headers:request.headers});
+      const session=await auth().api.getSession({headers:request.headers});
       if(session) return json({error:"Open the link in a signed-out browser window"},409);
       const payload=await request.json<{code?:string}>();
       let account;
@@ -321,7 +329,7 @@ export default {async fetch(request: Request,env: Env){
       }
       const target=new URL(actionOrigin+"/api/auth/passkey/generate-register-options");
       target.searchParams.set("context",account.digest);
-      const reply=await auth.handler(new Request(target,{headers:request.headers}));
+      const reply=await auth().handler(new Request(target,{headers:request.headers}));
       const headers=new Headers(reply.headers);
       headers.set("Cache-Control","no-store");
       return new Response(reply.body,{status:reply.status,headers});
@@ -339,7 +347,7 @@ export default {async fetch(request: Request,env: Env){
     if(path.startsWith("/api/auth/")){
       if(!/^\/api\/auth\/[a-z0-9-]+(?:\/[a-z0-9-]+)*$/.test(path)) return json({error:"Not found"},404);
       if(path.startsWith("/api/auth/passkey/") && !["generate-authenticate-options","verify-authentication","verify-registration"].some(action=>path==="/api/auth/passkey/"+action)) return json({error:"Not found"},404);
-      return await auth.handler(request);
+      return await auth().handler(request);
     }
     if(request.method==="GET"){
       if(path==="/ui.js") return new Response(ui,{headers:{"Content-Type":"text/javascript; charset=utf-8","Cache-Control":"no-store","X-Content-Type-Options":"nosniff"}});
@@ -348,7 +356,7 @@ export default {async fetch(request: Request,env: Env){
       if(path==="/setup"&&env.SETUP_CODE) return page("Private account setup",htmlSetup);
       if(path==="/consent") return page("Connect an MCP client",'<p>Allow the client that started this request to use Mina tools. Private profiles stay private until you grant read access separately. Only allow a connection you just initiated.</p><form id="consent"><button value="yes">Allow</button><button value="no">Deny</button></form>');
       if(path==="/manage"){
-        const session=await auth.api.getSession({headers:request.headers});
+        const session=await auth().api.getSession({headers:request.headers});
         if(!session)return new Response(null,{status:302,headers:{"Cache-Control":"no-store",Location:"/sign-in"}});
         const recipient=actionOrigin===web?emailRecipient(env,session.user.id):null;
         const emailForm=recipient?'<section><h2>Email an account invitation</h2><p>To: '+recipient+'. This only sends a one-time test account link, not profile access.</p><form id="email-invite"><button>Send email invite</button></form></section>':"";
@@ -359,10 +367,10 @@ export default {async fetch(request: Request,env: Env){
     if(path==="/signup"&&request.method==="POST"){
       const {setupCode,email,password,name}=await request.json<{setupCode?:string,email?:string,password?:string,name?:string}>();
       if(!env.SETUP_CODE || env.SETUP_CODE.length<32 || setupCode!==env.SETUP_CODE) return json({error:"Invalid setup code"},403);
-      return await auth.handler(new Request(origin+"/api/auth/sign-up/email",{method:"POST",headers:{"content-type":"application/json",origin},body:JSON.stringify({email,password,name})}));
+      return await auth().handler(new Request(origin+"/api/auth/sign-up/email",{method:"POST",headers:{"content-type":"application/json",origin},body:JSON.stringify({email,password,name})}));
     }
     if(!path.startsWith("/manage/")) return json({error:"Not found"},404);
-    const session=await auth.api.getSession({headers:request.headers});
+    const session=await auth().api.getSession({headers:request.headers});
     if(!session) return json({error:"Sign in first"},401);
     const t=tracker(env.DB,session.user.id);
     if(request.method==="GET"&&path==="/manage/me") return json({accountId:session.user.id,children:await t.list(),archivedProfiles:await t.listArchived()});

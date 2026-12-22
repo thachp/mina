@@ -31,7 +31,7 @@ test("Branded browser onboarding keeps the same passkey at the original issuer",
       BASE_URL:canonical,MCP_PUBLIC_ORIGIN:branded,BETTER_AUTH_SECRET:randomBytes(32).toString("hex"),SETUP_CODE:setup
     }}));
     const db=await mf.getD1Database("DB");
-    for(const file of ["0001_auth.sql","0002_events.sql","0003_account_enrollment.sql","0004_email_enrollment.sql","0005_web_only_profiles.sql","0006_profile_mcp_read_access.sql","0007_archived_profiles.sql","0008_care_entry_photos.sql","0009_backup_passkey_proof.sql"]){
+    for(const file of ["0001_auth.sql","0002_events.sql","0003_account_enrollment.sql","0004_email_enrollment.sql","0005_web_only_profiles.sql","0006_profile_mcp_read_access.sql","0007_archived_profiles.sql","0008_care_entry_photos.sql","0009_backup_passkey_proof.sql","0010_event_revisions.sql"]){
       const sql=await readFile(new URL("../migrations/"+file,import.meta.url),"utf8");
       for(const stmt of sql.trim().split(/;\s*(?=create |alter |$)/i).filter(x=>x.trim())) await db.prepare(stmt).run();
     }
@@ -127,7 +127,7 @@ test("Branded browser onboarding keeps the same passkey at the original issuer",
     await page.locator("#profile").selectOption(activeProfile);
     await page.getByText("Weight: 3.2 kg",{exact:true}).waitFor({timeout:3500});
     await page.locator("#care-units").selectOption("us");
-    await page.getByRole("link",{name:"Dashboard"}).click();
+    await page.locator("header").getByRole("link",{name:"Dashboard"}).click();
     await page.getByRole("heading",{name:"Care dashboard"}).waitFor({timeout:3500});
     await page.getByRole("heading",{name:"Milk drank today"}).waitFor({timeout:3500});
     assert.equal(await page.locator("#profile").inputValue(),activeProfile);
@@ -147,7 +147,7 @@ test("Branded browser onboarding keeps the same passkey at the original issuer",
     await page.setViewportSize({width:390,height:844});
     if(process.env.MINA_DASHBOARD_SCREENSHOT)await page.screenshot({path:process.env.MINA_DASHBOARD_SCREENSHOT+"-mobile.png",fullPage:false});
     assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth));
-    await page.getByRole("link",{name:"Care log"}).click();
+    await page.locator("header").getByRole("link",{name:"Care log"}).click();
     await page.getByText("Weight: 7.05 lb",{exact:true}).waitFor({timeout:3500});
     assert.equal(await page.locator("#profile").inputValue(),activeProfile);
     assert.equal(await page.locator("#care-units").inputValue(),"us");
@@ -161,6 +161,13 @@ test("Branded browser onboarding keeps the same passkey at the original issuer",
     await page.getByText("Feeding: 3 fl oz drank",{exact:true}).waitFor({timeout:3500});
     const stored=await db.prepare("SELECT json_extract(details,'$.consumedMl') AS amount FROM event WHERE child_id=? AND kind='feeding' AND ABS(json_extract(details,'$.consumedMl')-88.720589)<0.000001").bind(activeProfile).first();
     assert.equal(stored.amount,88.720589);
+    const entry=page.locator("#events li").filter({hasText:"Feeding: 3 fl oz drank"});
+    await entry.getByText("Edit entry",{exact:true}).click();
+    await entry.getByLabel("Drank (fl oz)",{exact:true}).fill("2.5");
+    await entry.getByRole("button",{name:"Save correction"}).click();
+    await page.getByText("Correction saved.",{exact:true}).waitFor({timeout:3500});
+    await page.getByText("Feeding: 2.5 fl oz drank",{exact:true}).waitFor({timeout:3500});
+    await page.locator("footer").getByRole("link",{name:"Dashboard"}).waitFor({timeout:3500});
     await db.prepare("UPDATE child SET archived_at=? WHERE label=?").bind(new Date().toISOString(),"Synthetic branded profile").run();
     await page.goto(branded+"/manage#archived-profiles");
     await page.getByRole("heading",{name:"Archived profiles"}).waitFor({timeout:3500});
