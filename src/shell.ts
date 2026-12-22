@@ -18,7 +18,7 @@ if(navMenu){
 `,{headers:{"Content-Type":"text/javascript; charset=utf-8","Cache-Control":"public, max-age=300","X-Content-Type-Options":"nosniff"}});}
 export function footer(_signedIn:boolean,origin=""){
   const links=[["/terms","Terms"],["/privacy","Privacy"]];
-  return '<footer class="site-footer"><div class="site-foot-inner"><div><strong>Wilhelmina</strong><p>A private care log for your family.</p></div><nav aria-label="Footer">'+links.map(([path,label])=>'<a href="'+origin+path+'">'+label+'</a>').join("")+'</nav></div></footer>';
+  return '<footer class="site-footer"><div class="site-foot-inner"><div><strong>Wilhelmina</strong><p>© 2026 Wilhelmina</p></div><nav aria-label="Footer">'+links.map(([path,label])=>'<a href="'+origin+path+'">'+label+'</a>').join("")+'</nav></div></footer>';
 }
 export function heading(title:string,kicker:string,description:string){
   return '<div class="page-intro"><p class="eyebrow">'+kicker+'</p><h1>'+title+'</h1><p class="intro-copy">'+description+'</p></div>';

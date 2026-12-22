@@ -21,7 +21,7 @@ login state and data deliberately deleted after the checkpoint.
 4. If a full rewind is the only viable option, isolate all database consumers
    first, including the three Worker hostnames; retain latest known authorization
    and deletion state independently. Reconcile those records and invalidate
-   unreconciled login and OAuth credentials before reopening any route. If any
+   unreconciled login and OAuth credentials, pending legacy invitations, and email invitation challenges before reopening any route. Never restore expired or canceled email invitations or their encrypted addresses from a backup into live state. If any
    current permission or deletion state cannot be established, keep access closed.
    This repo does not implement an automated full rewind.
 

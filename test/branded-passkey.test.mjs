@@ -32,7 +32,7 @@ test("Branded browser onboarding keeps the same passkey at the original issuer",
       BASE_URL:canonical,MCP_PUBLIC_ORIGIN:branded,BETTER_AUTH_SECRET:randomBytes(32).toString("hex"),SETUP_CODE:setup
     }}));
     const db=await mf.getD1Database("DB");
-    for(const file of ["0001_auth.sql","0002_events.sql","0003_account_enrollment.sql","0004_email_enrollment.sql","0005_web_only_profiles.sql","0006_profile_mcp_read_access.sql","0007_archived_profiles.sql","0008_care_entry_photos.sql","0009_backup_passkey_proof.sql","0010_event_revisions.sql","0011_profile_deletion.sql","0012_shared_sleep_timers.sql","0013_sleep_timer_recovery.sql"]){
+    for(const file of ["0001_auth.sql","0002_events.sql","0003_account_enrollment.sql","0004_email_enrollment.sql","0005_web_only_profiles.sql","0006_profile_mcp_read_access.sql","0007_archived_profiles.sql","0008_care_entry_photos.sql","0009_backup_passkey_proof.sql","0010_event_revisions.sql","0011_profile_deletion.sql","0012_shared_sleep_timers.sql","0013_sleep_timer_recovery.sql","0015_profile_email_invites.sql"]){
       const sql=await readFile(new URL("../migrations/"+file,import.meta.url),"utf8");
       for(const stmt of sql.trim().split(/;\s*(?=create |alter |$)/i).filter(x=>x.trim())) await db.prepare(stmt).run();
     }
@@ -117,7 +117,11 @@ test("Branded browser onboarding keeps the same passkey at the original issuer",
     assert.equal(await page.evaluate(()=>window.__testCopied),expectedProfile);
     assert.equal(await page.locator(".role-badge").textContent(),"Owner");
     if(process.env.MINA_DASHBOARD_SCREENSHOT)await page.screenshot({path:process.env.MINA_DASHBOARD_SCREENSHOT+"-manage-desktop.png"});
-    await action("Invite caregiver");
+    await action("Invite caregiver by email");
+    assert.ok(await page.getByRole("dialog",{name:"Invite caregiver by email"}).isVisible());
+    await page.locator('#invite-email select[name=childId]').selectOption(expectedProfile);
+    await page.getByLabel("Caregiver email").fill("synthetic@example.test");
+    await action("Invite by account ID");
     assert.equal(await page.locator('#invite select[name=childId]').inputValue(),"");
     await page.locator('#invite select[name=childId]').selectOption({label:"Synthetic branded profile"});
     assert.equal(await page.locator("#invite select[name=childId]").inputValue(),expectedProfile);
@@ -128,8 +132,12 @@ test("Branded browser onboarding keeps the same passkey at the original issuer",
     assert.equal(new URL(href).origin,branded);
     assert.match(new URL(href).hash,/^#[a-f0-9]{64}$/);
 
+    await page.goto(branded+"/manage#inviteProfile="+expectedProfile+"&inviteEmail=synthetic%40example.test");
+    await page.getByRole("dialog",{name:"Invite caregiver by email"}).waitFor({timeout:3500});
+    assert.equal(await page.locator("#invite-email input[name=email]").inputValue(),"synthetic@example.test");
+    assert.equal(await page.locator("#invite-email select[name=childId]").inputValue(),expectedProfile);
     await page.goto(branded+"/manage#inviteProfile="+expectedProfile+"&inviteAccount=synthetic-caregiver");
-    await page.getByText("Nothing has been sent.",{exact:false}).waitFor({timeout:3500});
+    await page.locator("#invite-review").waitFor({timeout:3500});
     assert.equal(await page.locator("#invite input[name=accountId]").inputValue(),"synthetic-caregiver");
     assert.equal(await page.locator("#invite select[name=childId]").inputValue(),expectedProfile);
     assert.equal(new URL(page.url()).hash,"");
@@ -240,6 +248,7 @@ test("Branded browser onboarding keeps the same passkey at the original issuer",
     await page.getByText("Correction saved.",{exact:true}).waitFor({timeout:3500});
     await page.getByText("Feeding: 2.5 fl oz drank",{exact:true}).waitFor({timeout:3500});
     await page.locator("footer").getByRole("link",{name:"Terms"}).waitFor({timeout:3500});
+    assert.match(await page.locator("footer").textContent(),/© 2026 Wilhelmina/);
     await db.prepare("UPDATE child SET archived_at=? WHERE label=?").bind(new Date().toISOString(),"Synthetic branded profile").run();
     await page.goto(branded+"/manage#archived-profiles");
     await page.getByRole("heading",{name:"Archived profiles"}).waitFor({timeout:3500});
@@ -290,10 +299,21 @@ test("Branded browser onboarding keeps the same passkey at the original issuer",
     await page.getByRole("button",{name:"Sign out"}).click();
     await page.waitForURL(branded+"/sign-in",{timeout:4000});
 
+    const syntheticEmailInvite="1f63bbdd-c4fa-4ef4-8e43-49379c33cc90";
+    await page.goto(branded+"/manage#emailInvite="+syntheticEmailInvite);
+    await page.waitForURL(u=>u.pathname==="/sign-in");
+    await page.getByRole("button",{name:"Sign in with a passkey"}).click();
+    await page.getByRole("dialog",{name:"Accept email invitation"}).waitFor({timeout:5000});
+    assert.equal(await page.locator("#accept-email input[name=inviteId]").inputValue(),syntheticEmailInvite);
+    await page.getByRole("button",{name:"Close dialog"}).click();
+    await page.goto(branded+"/log");
+    await page.locator("#account-menu summary").click();
+    await page.getByRole("button",{name:"Sign out"}).click();
+    await page.waitForURL(branded+"/sign-in",{timeout:4000});
     await page.goto(branded+"/manage#inviteProfile="+expectedProfile+"&inviteAccount=synthetic-caregiver");
     await page.waitForURL(u=>u.pathname==="/sign-in");
     await page.getByRole("button",{name:"Sign in with a passkey"}).click();
-    await page.getByText("Nothing has been sent.",{exact:false}).waitFor({timeout:5000});
+    await page.locator("#invite-review").waitFor({timeout:5000});
 
     await page.goto(canonical+"/sign-in");
     await page.getByRole("button",{name:"Sign in with a passkey"}).click();

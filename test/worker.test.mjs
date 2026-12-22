@@ -14,7 +14,7 @@ test("Cloudflare Worker: OAuth and MCP caregiver lifecycle",async()=>{
   const mf=new Miniflare(convertV4MiniflareOptions({modules:true,script:outputFiles[0].text,d1Databases:["DB"],compatibilityDate:"2026-12-17",compatibilityFlags:["nodejs_compat"],bindings:{BASE_URL:base,BETTER_AUTH_SECRET:randomBytes(32).toString("hex"),SETUP_CODE:setup,ALLOW_DCR:"true",MCP_PUBLIC_ORIGIN:branded,MCP_API_ORIGIN:api,ALLOWED_MCP_CALLBACKS:"https://client.example.test/callback,https://chatgpt.com/connector_platform_oauth_redirect"}}));
   try{
     const db=await mf.getD1Database("DB");
-    for(const file of ["0001_auth.sql","0002_events.sql","0003_account_enrollment.sql","0004_email_enrollment.sql","0005_web_only_profiles.sql","0006_profile_mcp_read_access.sql","0007_archived_profiles.sql","0008_care_entry_photos.sql","0009_backup_passkey_proof.sql","0010_event_revisions.sql","0011_profile_deletion.sql","0012_shared_sleep_timers.sql","0013_sleep_timer_recovery.sql"]){
+    for(const file of ["0001_auth.sql","0002_events.sql","0003_account_enrollment.sql","0004_email_enrollment.sql","0005_web_only_profiles.sql","0006_profile_mcp_read_access.sql","0007_archived_profiles.sql","0008_care_entry_photos.sql","0009_backup_passkey_proof.sql","0010_event_revisions.sql","0011_profile_deletion.sql","0012_shared_sleep_timers.sql","0013_sleep_timer_recovery.sql","0015_profile_email_invites.sql"]){
       const sql=await readFile(new URL("../migrations/"+file,import.meta.url),"utf8");
       for(const stmt of sql.trim().split(/;\s*(?=create |alter |$)/i).filter(x=>x.trim())) await db.prepare(stmt).run();
     }
@@ -152,6 +152,7 @@ test("Cloudflare Worker: OAuth and MCP caregiver lifecycle",async()=>{
       return JSON.parse(body.startsWith("event:")||body.startsWith("data:")?body.split("\n").find(x=>x.startsWith("data: ")).slice(6):body).result;
     }
     const currentTools=await (await rpc(ownerApiToken,"tools/list",undefined,api)).text();
+    assert.match(currentTools,/invite_caregiver_by_email|accept_email_invite/);
     for(const name of ["create_profile","invite_caregiver","accept_invite","archive_profile","get_sleep_timer","start_sleep_timer","end_sleep_timer"]) assert.match(currentTools,new RegExp(name));
     assert.doesNotMatch(await (await rpc(ownerToken,"tools/list")).text(),/create_profile|invite_caregiver|accept_invite|archive_profile/);
     const created=await tool(ownerApiToken,"create_profile",{label:"Synthetic MCP-created profile",timezone:"America/Los_Angeles"},api);
@@ -163,6 +164,9 @@ test("Cloudflare Worker: OAuth and MCP caregiver lifecycle",async()=>{
     const privateList=JSON.parse((await tool(ownerApiToken,"list_children",{},api)).content[0].text);
     assert.ok(!privateList.some(c=>c.id===privateId));
     const inviteArgs={childId:privateId,accountId:caregiver.id};
+    const emailDraft=JSON.parse((await tool(ownerApiToken,"invite_caregiver_by_email",{childId:privateId,email:"recipient@example.test"},api)).content[0].text);
+    assert.equal(new URLSearchParams(new URL(emailDraft.reviewUrl).hash.slice(1)).get("inviteEmail"),"recipient@example.test");
+    assert.equal((await db.prepare("SELECT COUNT(*) n FROM profile_email_invite").first()).n,0);
     assert.equal((await tool(apiToken,"invite_caregiver",inviteArgs,api)).isError,true);
     const draft=JSON.parse((await tool(ownerApiToken,"invite_caregiver",inviteArgs,api)).content[0].text);
     const review=new URL(draft.reviewUrl);
