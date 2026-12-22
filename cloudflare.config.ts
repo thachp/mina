@@ -11,6 +11,7 @@ export default defineConfig({
     env: {
       BASE_URL: bindings.text(origin ?? "http://localhost:8787"),
       ALLOW_DCR: bindings.text(process.env.MINA_ALLOW_DCR === "true" ? "true" : "false"),
+      ALLOWED_MCP_CALLBACKS: bindings.text(process.env.MINA_ALLOWED_MCP_CALLBACKS ?? ""),
       DB: bindings.d1({ name: "mina-caregiver-staging", ...(databaseId ? { id: databaseId } : {}) }),
     },
   }),

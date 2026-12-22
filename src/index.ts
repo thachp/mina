@@ -10,7 +10,7 @@ import {ZodError} from "zod";
 import {tracker,eventInput,queryInput,Failure} from "./store.ts";
 
 interface Env {
-  DB: D1Database; BASE_URL: string; BETTER_AUTH_SECRET: string; SETUP_CODE?: string; ALLOW_DCR?: string;
+  DB: D1Database; BASE_URL: string; BETTER_AUTH_SECRET: string; SETUP_CODE?: string; ALLOW_DCR?: string; ALLOWED_MCP_CALLBACKS?: string;
 }
 const scope="mcp:access";
 const json=(body: unknown,status=200)=>Response.json(body,{status,headers:{"Cache-Control":"no-store"}});
@@ -20,8 +20,18 @@ function originOf(env: Env){
   if(url.href!==url.origin+"/" || (url.protocol!=="https:" && !(url.protocol==="http:"&&["localhost","127.0.0.1"].includes(url.hostname)))) throw Error("Invalid base URL");
   return url.origin;
 }
+function permittedCallbacks(env: Env){
+  const callbacks=new Set<string>();
+  for(const value of (env.ALLOWED_MCP_CALLBACKS??"").split(",").map(s=>s.trim()).filter(Boolean)){
+    const url=new URL(value);
+    if(url.protocol!=="https:"||url.username||url.password||url.hash||url.search||url.href!==value) throw Error("Invalid OAuth callback configuration");
+    callbacks.add(value);
+  }
+  return callbacks;
+}
 export function authOptions(env: Env){
-  const origin=originOf(env);
+  const origin=originOf(env), callbacks=permittedCallbacks(env);
+  const registration=env.ALLOW_DCR==="true" && callbacks.size>0;
   if(!env.BETTER_AUTH_SECRET || env.BETTER_AUTH_SECRET.length<32) throw Error("Missing auth secret");
   return {
     baseURL:origin, secret:env.BETTER_AUTH_SECRET, trustedOrigins:[origin],
@@ -40,8 +50,9 @@ export function authOptions(env: Env){
     }),jwt({disableSettingJwtHeader:true}),mcp({
       loginPage:"/sign-in",consentPage:"/consent",resource:origin+"/mcp",
       scopes:["openid","offline_access",scope],
-      allowDynamicClientRegistration:env.ALLOW_DCR==="true",
-      allowUnauthenticatedClientRegistration:env.ALLOW_DCR==="true",
+      allowDynamicClientRegistration:registration,
+      allowUnauthenticatedClientRegistration:registration,
+      validateRedirectUri:(uri,_registered,exact)=>exact&&callbacks.has(uri),
       clientRegistrationDefaultScopes:[scope],
       refreshTokenReuseInterval:0,
     })]
@@ -67,7 +78,8 @@ function handlerFor(db: D1Database,actor: string){
 }
 
 const form=(name: string,body: string)=>new Response('<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>'+name+'</title><h1>'+name+'</h1>'+body+'<p id="status" role="status"></p><script src="/ui.js" defer></script></html>',{headers:pageHeaders});
-const htmlLogin='<form id="login"><label>Email <input name="email" type="email" required></label><br><label>Password <input name="password" type="password" required minlength="12"></label><br><button>Sign in</button></form><form id="passkey-login"><button>Sign in with a passkey</button></form>';
+const passwordLogin='<form id="login"><label>Email <input name="email" type="email" required></label><br><label>Password <input name="password" type="password" required minlength="12"></label><br><button>Sign in</button></form>';
+const htmlLogin='<p>Use your existing Mina passkey. If this is your first visit, open your private account invitation first.</p><form id="passkey-login"><button>Sign in with a passkey</button></form>';
 const htmlSetup='<form id="setup"><label>Name <input name="name" required></label><br><label>Email <input name="email" type="email" required></label><br><label>Password <input name="password" type="password" required minlength="12"></label><br><label>Setup code <input name="setupCode" type="password" required></label><br><button>Create account</button></form>';
 const htmlOnboard='<p>Use this private invitation to set up a passkey. The profile owner will confirm sharing separately.</p><form id="onboard"><button>Create passkey</button></form>';
 const htmlManage='<p>Share your Account ID with the profile owner so they can invite you.</p><pre id="state"></pre><form id="enrollment"><button>Create private account link</button></form><form id="child"><h2>New profile</h2><label>Profile label <input name="label" required maxlength="60"></label><br><label>Time zone <input name="timezone" value="America/Los_Angeles" required></label><br><button>Create profile</button></form><form id="invite"><h2>Invite caregiver</h2><label>Profile ID <input name="childId" required></label><br><label>Caregiver account ID <input name="accountId" required></label><br><button>Generate private invite code</button></form><form id="accept"><h2>Accept invite</h2><label>Invite code <input name="code" required></label><br><button>Accept</button></form><form id="revoke"><h2>Remove caregiver</h2><label>Profile ID <input name="childId" required></label><br><label>Caregiver account ID <input name="accountId" required></label><br><button>Revoke access</button></form>';
@@ -145,6 +157,16 @@ export default {async fetch(request: Request,env: Env){
       headers.set("Cache-Control","no-store");
       return new Response(reply.body,{status:reply.status,headers});
     }
+    if(path==="/api/auth/oauth2/register"&&request.method==="POST"){
+      const allowed=permittedCallbacks(env);
+      if(env.ALLOW_DCR!=="true"||!allowed.size) return json({error:"Client registration is closed"},403);
+      let data;
+      try{data=await request.clone().json<{redirect_uris?:unknown;post_logout_redirect_uris?:unknown;grant_types?:unknown;token_endpoint_auth_method?:unknown}>();}
+      catch{return json({error:"Invalid client registration"},400);}
+      const uris=data?.redirect_uris;
+      if(!Array.isArray(uris)||uris.length<1||uris.length>3||uris.some(x=>typeof x!=="string"||!allowed.has(x))||data?.post_logout_redirect_uris!==undefined)
+        return json({error:"invalid_redirect_uri",error_description:"Register only an approved exact callback."},400);
+    }
     if(path.startsWith("/api/auth/")){
       if(!/^\/api\/auth\/[a-z0-9-]+(?:\/[a-z0-9-]+)*$/.test(path)) return json({error:"Not found"},404);
       if(path.startsWith("/api/auth/passkey/") && !["generate-authenticate-options","verify-authentication","verify-registration"].some(action=>path==="/api/auth/passkey/"+action)) return json({error:"Not found"},404);
@@ -152,9 +174,9 @@ export default {async fetch(request: Request,env: Env){
     }
     if(request.method==="GET"){
       if(path==="/ui.js") return new Response(ui,{headers:{"Content-Type":"text/javascript; charset=utf-8","Cache-Control":"no-store","X-Content-Type-Options":"nosniff"}});
-      if(path==="/"||path==="/sign-in") return form("Caregiver sign-in",htmlLogin);
+      if(path==="/"||path==="/sign-in") return form("Caregiver sign-in",htmlLogin+(env.SETUP_CODE?passwordLogin:""));
       if(path==="/onboard") return form("Set up your caregiver passkey",htmlOnboard);
-      if(path==="/setup") return form("Private account setup",htmlSetup);
+      if(path==="/setup"&&env.SETUP_CODE) return form("Private account setup",htmlSetup);
       if(path==="/consent") return form("Connect an MCP client",'<p>Allow the client that started this request to read and log events for your shared profiles. Only allow a connection you just initiated.</p><form id="consent"><button value="yes">Allow</button><button value="no">Deny</button></form>');
       if(path==="/manage") return form("Manage caregiver access",htmlManage);
     }

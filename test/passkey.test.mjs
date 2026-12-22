@@ -21,7 +21,7 @@ test("Browser passkeys: private enrollment, separate sharing, and MCP consent",{
   const base="http://localhost:"+port;
   const setup=randomBytes(24).toString("hex");
   const {outputFiles}=await build({entryPoints:["src/index.ts"],bundle:true,format:"esm",platform:"neutral",mainFields:["module","main"],external:["node:*","cloudflare:*"],write:false});
-  const mf=new Miniflare(convertV4MiniflareOptions({host:"localhost",port,modules:true,script:outputFiles[0].text,d1Databases:["DB"],compatibilityDate:"2026-12-17",compatibilityFlags:["nodejs_compat"],bindings:{BASE_URL:base,BETTER_AUTH_SECRET:randomBytes(32).toString("hex"),SETUP_CODE:setup,ALLOW_DCR:"true"}}));
+  const mf=new Miniflare(convertV4MiniflareOptions({host:"localhost",port,modules:true,script:outputFiles[0].text,d1Databases:["DB"],compatibilityDate:"2026-12-17",compatibilityFlags:["nodejs_compat"],bindings:{BASE_URL:base,BETTER_AUTH_SECRET:randomBytes(32).toString("hex"),SETUP_CODE:setup,ALLOW_DCR:"true",ALLOWED_MCP_CALLBACKS:"https://client.example.test/callback"}}));
   let browser;
   try{
     const db=await mf.getD1Database("DB");
@@ -65,6 +65,10 @@ test("Browser passkeys: private enrollment, separate sharing, and MCP consent",{
 
     const server=await check(await owner.request.get(base+"/.well-known/oauth-authorization-server/api/auth"),200);
     const redirect_uri="https://client.example.test/callback";
+    await check(await p(blank,new URL(server.registration_endpoint).pathname,{
+      client_name:"Synthetic unapproved client",redirect_uris:["https://unapproved.example.test/callback"],
+      token_endpoint_auth_method:"none",grant_types:["authorization_code"],response_types:["code"],scope:"mcp:access"
+    }),400);
     const client=await check(await p(blank,new URL(server.registration_endpoint).pathname,{
       client_name:"Synthetic browser-test client",redirect_uris:[redirect_uri],token_endpoint_auth_method:"none",
       grant_types:["authorization_code"],response_types:["code"],scope:"mcp:access"
