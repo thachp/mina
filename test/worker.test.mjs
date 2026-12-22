@@ -53,10 +53,10 @@ test("Cloudflare Worker: OAuth and MCP caregiver lifecycle",async()=>{
     const redirectUri="https://client.example.test/callback";
     const client=await check(await post(register,{client_name:"Synthetic test client",redirect_uris:[redirectUri],token_endpoint_auth_method:"none",grant_types:["authorization_code"],response_types:["code"],scope:"mcp:access"}),201);
     let testLoginIp=50;
-    async function tokenFor(user,resource=base+"/mcp",selected=client){
+    async function tokenFor(user,resource=base+"/mcp",selected=client,requestedScope="mcp:access",full=false){
       const verifier=randomBytes(32).toString("base64url");
       const challenge=createHash("sha256").update(verifier).digest("base64url");
-      const params=new URLSearchParams({client_id:selected.client_id,response_type:"code",redirect_uri:redirectUri,scope:"mcp:access",resource,code_challenge:challenge,code_challenge_method:"S256",state:randomUUID()});
+      const params=new URLSearchParams({client_id:selected.client_id,response_type:"code",redirect_uri:redirectUri,scope:requestedScope,resource,code_challenge:challenge,code_challenge_method:"S256",state:randomUUID()});
       const authorization=new URL(discovery.authorization_endpoint).pathname+"?"+params;
       const before=await fetch(authorization);
       assert.equal(before.status,302,await before.clone().text());
@@ -75,13 +75,45 @@ test("Cloudflare Worker: OAuth and MCP caregiver lifecycle",async()=>{
       assert.equal(callback.searchParams.get("state"),params.get("state"));
       const code=callback.searchParams.get("code");assert.ok(code,callback.href);
       const r=await fetch(new URL(discovery.token_endpoint).pathname,{method:"POST",body:new URLSearchParams({grant_type:"authorization_code",client_id:selected.client_id,redirect_uri:redirectUri,code,code_verifier:verifier,resource})});
-      return (await check(r,200)).access_token;
+      const result=await check(r,200);
+      return full?result:result.access_token;
     }
     const ownerToken=await tokenFor(owner), caregiverToken=await tokenFor(caregiver), outsiderToken=await tokenFor(outsider);
     async function rpc(token,method,params,target=base){
       return mf.dispatchFetch(target+"/mcp",{method:"POST",headers:{"content-type":"application/json",accept:"application/json, text/event-stream","mcp-protocol-version":"2025-11-25",...(token?{authorization:"Bearer "+token}:{})},body:JSON.stringify({jsonrpc:"2.0",id:1,method,params})});
     }
-    assert.equal((await rpc(null,"tools/list")).status,401);
+    const challengeResponse=await rpc(null,"tools/list",undefined,api);
+    assert.equal(challengeResponse.status,401);
+    assert.match(challengeResponse.headers.get("www-authenticate"),/offline_access/);
+    assert.deepEqual(apiDoc.scopes_supported,["mcp:access","offline_access"]);
+    assert.ok(discovery.grant_types_supported.includes("refresh_token"));
+    const renewable=await check(await post(register,{client_name:"Renewable synthetic app",redirect_uris:[redirectUri],token_endpoint_auth_method:"none",grant_types:["authorization_code","refresh_token"],response_types:["code"],scope:apiDoc.scopes_supported.join(" ")}),201);
+    // Reproduce a previously registered refresh-capable client with an access-only consent.
+    await db.prepare('UPDATE "oauthClient" SET scopes=? WHERE "clientId"=?').bind('["mcp:access"]',renewable.client_id).run();
+    const prior=await tokenFor(caregiver,api+"/mcp",renewable,"mcp:access",true);
+    assert.equal(prior.refresh_token,undefined);
+    const previousConsent=await db.prepare('SELECT scopes FROM "oauthConsent" WHERE "clientId"=?').bind(renewable.client_id).first();
+    assert.equal(previousConsent.scopes,'["mcp:access"]');
+    const migration=await readFile(new URL("../migrations/0014_renewable_mcp_clients.sql",import.meta.url),"utf8");
+    assert.equal((await db.prepare(migration).run()).meta.changes,1);
+    assert.equal((await db.prepare(migration).run()).meta.changes,0);
+    assert.deepEqual(await db.prepare('SELECT scopes FROM "oauthConsent" WHERE "clientId"=?').bind(renewable.client_id).first(),previousConsent);
+    const initial=await tokenFor(caregiver,api+"/mcp",renewable,apiDoc.scopes_supported.join(" "),true);
+    assert.ok(initial.refresh_token);
+    assert.equal(initial.expires_in,3600);
+    assert.equal((await rpc(initial.access_token,"tools/list",undefined,api)).status,200);
+    const refresh=async(refreshToken)=>fetch(new URL(discovery.token_endpoint).pathname,{method:"POST",body:new URLSearchParams({grant_type:"refresh_token",client_id:renewable.client_id,refresh_token:refreshToken,resource:api+"/mcp"})});
+    const renewed=await check(await refresh(initial.refresh_token),200);
+    assert.ok(renewed.refresh_token&&renewed.refresh_token!==initial.refresh_token);
+    assert.equal((await rpc(renewed.access_token,"tools/list",undefined,api)).status,200);
+    assert.equal((await rpc(renewed.access_token,"tools/list",undefined,branded)).status,401);
+    const accessOnly=await tokenFor(outsider,api+"/mcp",renewable,"mcp:access",true);
+    assert.equal(accessOnly.refresh_token,undefined);
+    const replay=await refresh(initial.refresh_token);
+    assert.equal(replay.status,400);
+    assert.equal((await replay.json()).error,"invalid_grant");
+    assert.equal((await refresh(renewed.refresh_token)).status,400);
+
     const aliasToken=await tokenFor(caregiver,branded+"/mcp");
     assert.equal((await rpc(caregiverToken,"tools/list",undefined,branded)).status,401);
     assert.equal((await rpc(aliasToken,"tools/list")).status,401);
@@ -239,6 +271,7 @@ test("Cloudflare Worker: OAuth and MCP caregiver lifecycle",async()=>{
     const nowTheProfiles=JSON.parse((await tool(ownerToken,"list_children",{})).content[0].text);
     assert.ok(!nowTheProfiles.some(c=>c.id===childId));
     assert.equal((await tool(caregiverToken,"query_events",q)).isError,true);
+    assert.equal((await tool(renewed.access_token,"query_events",q,api)).isError,true);
     assert.equal((await tool(ownerToken,"log_event",{...ev,idempotencyKey:randomUUID()})).isError,true);
     const webEv={...ev,idempotencyKey:randomUUID(),event:{...ev.event,details:{offeredMl:55,consumedMl:0,certainty:"measured"}}};
     const written=await check(await webPost("/log/record",webEv,caregiver.cookie),201);
@@ -287,6 +320,7 @@ test("Cloudflare Worker: OAuth and MCP caregiver lifecycle",async()=>{
     const editedTimeline=await check(await webPost("/log/query",fullQuery,owner.cookie),200);
     await check(await post("/manage/children/"+childId+"/revoke",{accountId:caregiver.id},owner.cookie),200);
     assert.equal((await tool(caregiverToken,"query_events",q)).isError,true);
+    assert.equal((await tool(renewed.access_token,"query_events",q,api)).isError,true);
     assert.equal((await tool(caregiverToken,"log_event",ev)).isError,true);
     await check(await webPost("/log/query",q,caregiver.cookie),403);
     await check(await webPost("/log/record",webEv,caregiver.cookie),403);

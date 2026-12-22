@@ -34,6 +34,10 @@ Set `MINA_MCP_PUBLIC_ORIGIN` (or the Worker binding `MCP_PUBLIC_ORIGIN`) to the 
 
 For the primary branded MCP endpoint, set `MINA_MCP_API_ORIGIN` (Worker binding `MCP_API_ORIGIN`) to `https://api.wilhelmina.dev`. The apex and original endpoint remain separate valid resources with the same unchanged issuer. A new connector must consent to the exact resource it uses.
 
+### Renewable MCP connections
+
+Mina advertises `mcp:access offline_access` at resource discovery and in its authentication challenge. Compatible clients register for both the authorization-code and refresh-token grants and request both scopes at consent. Access tokens last one hour; rotating refresh tokens last 30 days. The resource still requires `mcp:access` and checks current profile permissions on every request. Existing access-only clients remain supported; migration 0014 allows previously registered refresh-capable public clients to request offline access on their next authorization without changing existing consents. Reconnect once after deployment. No refresh token is issued without consent to the renewal scope. Refresh replay revokes the token family. If the client continues requesting access only, check its scope configuration or register it again with the updated discovery metadata.
+
 ### Branded browser setup
 The apex also serves the management and onboarding pages. Newly generated invites use its branded URL. The original issuer advertises only the configured apex as a WebAuthn related origin. Compatible browsers can register and use the existing relying party's passkeys at both addresses; each host has its own browser session. OAuth still runs at the original issuer. If a browser does not support WebAuthn related origins, the branded sign-in and onboarding pages provide an explicit original-host fallback. Previously issued invitation links retain their old text and still work until used or expired; the code is not copied into the new page's request URL.
 

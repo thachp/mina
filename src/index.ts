@@ -21,6 +21,8 @@ interface Env extends EmailInviteEnv {
   DB: D1Database; BASE_URL: string; BETTER_AUTH_SECRET: string; SETUP_CODE?: string; ALLOW_DCR?: string; ALLOWED_MCP_CALLBACKS?: string; MCP_PUBLIC_ORIGIN?: string; MCP_API_ORIGIN?: string;
 }
 const scope="mcp:access";
+// Request renewable authorization; only mcp:access is required for tool calls.
+const connectionScopes=[scope,"offline_access"];
 const json=(body: unknown,status=200)=>Response.json(body,{status,headers:{"Cache-Control":"no-store"}});
 const pageHeaders={"Content-Type":"text/html; charset=utf-8","Cache-Control":"no-store","Referrer-Policy":"no-referrer","X-Content-Type-Options":"nosniff","Content-Security-Policy":"default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"};
 function originOf(env: Env){
@@ -85,7 +87,9 @@ export function authOptions(env: Env){
       allowDynamicClientRegistration:registration,
       allowUnauthenticatedClientRegistration:registration,
       validateRedirectUri:(uri,_registered,exact)=>exact&&callbacks.has(uri),
-      clientRegistrationDefaultScopes:[scope],
+      clientRegistrationDefaultScopes:connectionScopes,
+      accessTokenExpiresIn:3600,
+      refreshTokenExpiresIn:30*24*60*60,
       refreshTokenReuseInterval:0,
     })]
   };
@@ -342,13 +346,13 @@ export default {async fetch(request: Request,env: Env){
     }
     if(url.origin===origin&&path==="/.well-known/oauth-authorization-server/api/auth") return oauthProviderAuthServerMetadata(oauth())(request);
     if(path==="/.well-known/oauth-protected-resource/mcp"||path==="/.well-known/oauth-protected-resource"){
-      return json({resource,authorization_servers:[origin+"/api/auth"],scopes_supported:[scope],bearer_methods_supported:["header"]});
+      return json({resource,authorization_servers:[origin+"/api/auth"],scopes_supported:connectionScopes,bearer_methods_supported:["header"]});
     }
     if(path==="/mcp"){
       if(request.headers.has("Origin")&&request.headers.get("Origin")!==url.origin) return json({error:"Origin denied"},403);
       if(request.method!=="POST") return new Response(null,{status:405,headers:{Allow:"POST"}});
       return await requireMcpAuth(oauth(),(req,claims)=>typeof claims.sub==="string"
-        ?handlerFor(env.DB,claims.sub,env.MCP_API_ORIGIN && url.origin===new URL(env.MCP_API_ORIGIN).origin && typeof claims.azp==="string"?claims.azp:"",web).fetch(req):json({error:"Unknown account"},401),{resource,requiredScopes:[scope]})(request);
+        ?handlerFor(env.DB,claims.sub,env.MCP_API_ORIGIN && url.origin===new URL(env.MCP_API_ORIGIN).origin && typeof claims.azp==="string"?claims.azp:"",web).fetch(req):json({error:"Unknown account"},401),{resource,requiredScopes:[scope],challengeScopes:connectionScopes})(request);
     }
     if(url.origin!==origin){
       // The existing login origin remains the WebAuthn relying party and OAuth issuer.
@@ -422,7 +426,7 @@ export default {async fetch(request: Request,env: Env){
       if(path==="/"||path==="/sign-in") return page("Caregiver sign-in",htmlLogin+(env.SETUP_CODE&&actionOrigin===origin?passwordLogin:""));
       if(path==="/onboard") return page("Set up your caregiver passkey",htmlOnboard);
       if(path==="/setup"&&env.SETUP_CODE) return page("Private account setup",htmlSetup);
-      if(path==="/consent") return page("Connect an MCP client",'<p>Allow the client that started this request to use Mina tools. Private profiles stay private until you grant read access separately. Only allow a connection you just initiated.</p><form id="consent"><button value="yes">Allow</button><button value="no">Deny</button></form>');
+      if(path==="/consent") return page("Connect an MCP client",'<p>Allow the client that started this request to use Mina tools. If requested, this connection can renew its access for up to 30 days per refresh token without another passkey prompt. Private profiles stay private until you grant read access separately. Only allow a connection you just initiated.</p><form id="consent"><button value="yes">Allow</button><button value="no">Deny</button></form>');
       if(path==="/manage"){
         const session=await auth().api.getSession({headers:request.headers});
         if(!session)return new Response(null,{status:302,headers:{"Cache-Control":"no-store",Location:"/sign-in?next=manage"}});
