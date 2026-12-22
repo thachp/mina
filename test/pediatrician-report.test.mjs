@@ -85,14 +85,14 @@ test("Printable pediatrician report uses browser session, exact profile membersh
       await page.getByLabel("Care profile").selectOption(id);
       await page.getByLabel("From").fill("2020-11-01");await page.getByLabel("Through").fill("2020-11-02");
       await page.getByRole("button",{name:"Generate report"}).click();
-      await page.getByRole("heading",{name:"Synthetic report · Care summary"}).waitFor();
+      await page.getByRole("heading",{name:"Synthetic report · Care report"}).waitFor();
       assert.equal(await page.locator('nav [aria-current="page"]').textContent(),"Reports");
       assert.match(await page.locator("#feeding").textContent(),/0 fl oz/);
       assert.match(await page.locator("#care-timeline").textContent(),/Feeding: 0 fl oz drank/);
       assert.doesNotMatch(await page.locator("#care-timeline").textContent(),/private note/);
       assert.match(await page.locator("#weights").textContent(),/6.7 lb/);
       assert.match(await page.locator("#lengths").textContent(),/20 in · Clinic/);
-      const email=await page.getByRole("link",{name:"Email report"}).getAttribute("href");
+      const email=await page.getByRole("link",{name:"Email PDF"}).getAttribute("href");
       assert.equal(email,"mailto:?subject=Care%20report&body=Please%20find%20the%20care%20report%20attached.");
       await page.emulateMedia({media:"print"});
       assert.equal(await page.locator(".report-controls").isVisible(),false);

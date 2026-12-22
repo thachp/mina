@@ -144,7 +144,8 @@ test("Branded browser onboarding keeps the same passkey at the original issuer",
       .bind(randomUUID(),expectedProfile,account,"observation",new Date().toISOString(),new Date().toISOString(),randomUUID(),JSON.stringify({note:"Synthetic MCP observation"})).run();
     await page.goto(branded+"/log");
     await page.getByRole("heading",{name:"Care log",exact:true}).waitFor({timeout:3500});
-    await page.getByText("MCP access is currently enabled.",{exact:false}).waitFor({timeout:3500});
+    await page.getByText("MCP-enabled profile",{exact:true}).waitFor({timeout:3500});
+    assert.doesNotMatch(await page.locator("main").textContent(),/Use test entries/);
     await page.getByText("Observation: Synthetic MCP observation",{exact:true}).waitFor({timeout:3500});
     assert.equal(await page.getByRole("heading",{name:"Log an event"}).isVisible(),true);
     assert.equal(await page.getByText("Edit entry",{exact:true}).count(),0);

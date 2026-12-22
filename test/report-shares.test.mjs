@@ -66,7 +66,7 @@ test("Report shares are fixed, single-use, bounded and revocable with one email 
       assert.equal(await page.getByRole("button",{name:"Send verification link"}).isVisible(),false);
       assert.equal(await page.locator("#report").isVisible(),false);
       await page.getByRole("button",{name:"View report"}).click();
-      await page.getByRole("heading",{name:"Synthetic report profile · Care summary"}).waitFor();
+      await page.getByRole("heading",{name:"Synthetic report profile · Care report"}).waitFor();
       assert.match(await page.locator("#care-timeline").textContent(),/2.03 fl oz drank/);
       assert.doesNotMatch(await page.locator("#report").textContent(),/3.04 fl oz|private observation/);
       assert.equal(new URL(page.url()).hash,"");

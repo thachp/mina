@@ -27,11 +27,11 @@ function makeCareChart({plot,range,note,legend,buttons,unit}){
   const showEmpty=(message)=>{const p=document.createElement("p");p.className="chart-empty";p.textContent=message;plot.replaceChildren(p);};
   const width=()=>Math.max(260,Math.round(plot.getBoundingClientRect().width||320));
   const emptyNotes={
-    milk:"Days without a recorded amount have no bar. A circle at the baseline means a known zero.",
-    diapers:"A diaper marked both appears in each category, so the two bars can add up to more than the number of changes.",
-    sleep:"Estimated portions are striped. No wake-up time means no duration is counted. Recorded and estimated minutes never overlap.",
-    weight:"Each dot is a recorded measurement, not a prediction. The line connects only the measurements shown.",
-    length:"Each point is a recorded measurement. Clinic, home, and unspecified sources use different markers; the chart does not calculate percentiles.",
+    milk:"No bar = not logged; circle = zero.",
+    diapers:"Both-type diapers count in both categories.",
+    sleep:"Striped = estimated. Sleep without a wake time is excluded.",
+    weight:"",
+    length:"Recorded lengths, not percentiles.",
   };
   function canvas(w,height,title,description){
     const root=svg("svg",{viewBox:"0 0 "+w+" "+height,role:"img","aria-labelledby":"care-plot-title care-plot-description"});
@@ -112,7 +112,7 @@ function makeCareChart({plot,range,note,legend,buttons,unit}){
     if(!dataset)return;
     const w=width();lastWidth=w;
     range.textContent=mode==="length"?"Last 180 days":mode==="weight"?"Last 30 days":"Last 7 days";
-    note.textContent=emptyNotes[mode];
+    note.textContent=emptyNotes[mode];note.hidden=!emptyNotes[mode];
     if(mode==="weight"||mode==="length")growthPlot(dataset,w,mode==="length");else bars(dataset,w);
   }
   for(const b of buttons)b.addEventListener("click",()=>{mode=b.dataset.chart;for(const other of buttons)other.setAttribute("aria-pressed",String(other===b));draw();});

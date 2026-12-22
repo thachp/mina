@@ -21,9 +21,9 @@ export async function emailInvite(env:EmailInviteEnv,actor:string,webOrigin:stri
   const store=enrollment(env.DB);
   const invite=await store.issue(actor,true);
   const link=new URL("/onboard#"+invite.code,webOrigin).href;
-  const subject="Your Wilhelmina test invite";
-  const text="You've been invited to set up a Wilhelmina test account. Open this private link to create a passkey:\n\n"+link+"\n\nThis link works once and expires in 30 minutes. It does not share any profile or records. Please don’t forward it. If you weren’t expecting an invitation, you can ignore this email.";
-  const html='<p>You’ve been invited to set up a Wilhelmina test account.</p><p><a href="'+link+'">Create your passkey</a></p><p>This private link works once and expires in 30 minutes. It does not share any profile or records. Please don’t forward it. If you weren’t expecting an invitation, you can ignore this email.</p>';
+  const subject="Your Wilhelmina account invitation";
+  const text="You've been invited to set up a Wilhelmina account. Open this private link to create a passkey:\n\n"+link+"\n\nThis link works once and expires in 30 minutes. It does not share any profile or records. Please don’t forward it. If you weren’t expecting an invitation, you can ignore this email.";
+  const html='<p>You’ve been invited to set up a Wilhelmina account.</p><p><a href="'+link+'">Create your passkey</a></p><p>This private link works once and expires in 30 minutes. It does not share any profile or records. Please don’t forward it. If you weren’t expecting an invitation, you can ignore this email.</p>';
   try{
     await env.EMAIL.send({from:INVITE_FROM,to,subject,text,html});
   }catch{

@@ -8,18 +8,18 @@ const json=(body:unknown,status=200)=>Response.json(body,{status,headers:private
 const csp="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'";
 const html='<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">'+
  '<title>Wilhelmina · Care log</title><link rel="stylesheet" href="'+styleRoute+'"><link rel="stylesheet" href="/log/style.css"><script src="/log/app.js" defer></script>'+
-'<body>'+navigation("log")+'<main class="care-main">'+heading("Care log","DAILY CARE","View your shared feeding, diaper, sleep and growth timeline.")+
+'<body>'+navigation("log")+'<main class="care-main">'+heading("Care log","","")+
 '<section aria-labelledby="select-heading"><h2 id="select-heading">Care profile</h2><div class="care-selectors"><label>Profile <select id="profile" aria-label="Care profile"></select></label><label for="care-units">Units <select id="care-units"><option value="us">US (fl oz, lb)</option><option value="metric">Metric (mL, kg)</option></select></label></div>'+
 '<p id="mode"></p><details id="protect-settings" hidden><summary>Change profile privacy</summary><form id="protect"><label><input id="protect-ok" type="checkbox" required> I understand this turns off MCP access to this profile. Existing copies in other apps won’t be removed.</label><button>Make this profile web-only</button></form></details>'+
-'<p class="help">Use test entries until recovery and backups have been checked.</p><details><summary>Create a separate web-only profile</summary><form id="new-profile"><label>Profile label <input name="label" required maxlength="60"></label><label>Time zone <input name="timezone" required maxlength="80" value="America/Los_Angeles"></label><button>Create private profile</button></form></details>'+
-'<details id="mcp" hidden><summary>MCP read access</summary><p>Allow one of your connected apps to read feeding, diaper, sleep and weight records. It can keep copies of what it reads even if you turn access off. This does not grant access to other caregivers or let the app log changes.</p><form id="mcp-access"><label>Connected app <select id="mcp-connection" required></select></label><p id="mcp-state"></p><label id="mcp-confirm" hidden><input id="mcp-confirm-ok" type="checkbox"> I want this app to read this profile’s records.</label><button id="mcp-save">Allow read access</button></form></details>'+
+'<details><summary>Create a separate web-only profile</summary><form id="new-profile"><label>Profile label <input name="label" required maxlength="60"></label><label>Time zone <input name="timezone" required maxlength="80" value="America/Los_Angeles"></label><button>Create private profile</button></form></details>'+
+'<details id="mcp" hidden><summary>MCP read access</summary><p>Read-only access to feeding, diaper, sleep and weight. Apps may retain copies after access is revoked.</p><form id="mcp-access"><label>Connected app <select id="mcp-connection" required></select></label><p id="mcp-state"></p><label id="mcp-confirm" hidden><input id="mcp-confirm-ok" type="checkbox"> I want this app to read this profile’s records.</label><button id="mcp-save">Allow read access</button></form></details>'+
 '<p id="status" role="status"></p></section>'+
 '<section id="entry" hidden aria-labelledby="entry-heading"><h2 id="entry-heading">Log an event</h2><form id="record">'+
 '<label>Event <select id="kind" name="kind" aria-label="Event"><option value="feeding">Feeding</option><option value="diaper">Diaper</option><option value="sleep">Sleep</option><option value="weight">Weight</option><option value="length">Length</option></select></label>'+
-'<label>When (optional, uses this device’s time zone) <input name="occurredAt" type="datetime-local"></label><p class="help">Leave blank for now.</p>'+
+'<label>When (optional, uses this device’s time zone) <input name="occurredAt" type="datetime-local"></label><p class="help">Blank = now.</p>'+
 '<fieldset id="feeding"><legend>Feeding amounts</legend><label><span id="offered-label">Offered (fl oz, optional)</span><input name="offeredMl" type="number" inputmode="decimal" min="0.1" step="any" max="10000"></label>'+
 '<label><span id="drank-label">Drank (fl oz, optional)</span><input name="consumedMl" type="number" inputmode="decimal" min="0" step="any" max="10000"></label>'+
-'<label>Amount drunk <select name="certainty"><option value="measured">Measured</option><option value="estimated">Estimated</option><option value="unknown">Unknown</option></select></label><p class="help">Leave drank blank if you don’t know. Use 0 only when you know nothing was drunk.</p></fieldset>'+
+'<label>Amount drunk <select name="certainty"><option value="measured">Measured</option><option value="estimated">Estimated</option><option value="unknown">Unknown</option></select></label><p class="help">Blank = unknown; 0 = none consumed.</p></fieldset>'+
 '<fieldset id="diaper" hidden disabled><legend>Diaper</legend><label>Type <select name="type"><option value="wet">Wet</option><option value="soiled">Soiled</option><option value="both">Both</option></select></label></fieldset>'+
 '<fieldset id="sleep" hidden disabled><legend>Sleep</legend><label>Ended at (optional, device’s time zone) <input name="endedAt" type="datetime-local"></label><label><input name="startEstimated" type="checkbox"> Start time is approximate</label><label><input name="endEstimated" type="checkbox"> Wake-up time is approximate</label></fieldset>'+
 '<fieldset id="weight" hidden disabled><legend>Weight</legend><label>Value <input name="value" type="number" inputmode="decimal" min="0.01" step="any" max="500" required></label><label>Unit <select name="unit"><option>lb</option><option>oz</option><option>kg</option></select></label></fieldset>'+
@@ -250,7 +250,7 @@ function syncMcp(){
   const enable=!!c&&!c.enabled;
   $("mcp-confirm").hidden=!enable;$("mcp-confirm-ok").checked=false;$("mcp-confirm-ok").required=enable;
   $("mcp-save").hidden=!c;$("mcp-save").textContent=enable?"Allow read access":"Turn off read access";
-  message($("mcp-state"),c?(c.enabled?"Read access on for this connection.":"Read access off for this connection."):"No connected apps. Connect through the MCP endpoint first, then return here.");
+  message($("mcp-state"),c?(c.enabled?"Read access on for this connection.":"Read access off for this connection."):"No connected apps.");
 }
 $("mcp-connection").addEventListener("change",syncMcp);
 async function show(){
@@ -258,7 +258,7 @@ async function show(){
   const p=active();
   $("protect-settings").hidden=!!(!p||p.webOnly||p.role!=="owner");$("protect-settings").open=false;$("protect-ok").checked=false;
   $("entry").hidden=!p;$("timeline").hidden=!p;$("more").hidden=true;events.replaceChildren();cursor=null;message($("timezone"),p?"Loading entries…":"");
-  message($("mode"),!p?"Create a profile, or ask its owner to share one.":p.webOnly?"Web-only. Only signed-in caregivers on this website can use this log.":"MCP access is currently enabled. Log and correct entries here or through your connected agent. Changes appear in the same shared timeline.");
+  message($("mode"),!p?"No shared profiles.":p.webOnly?"Web-only profile":"MCP-enabled profile");
   message($("entry-status"),"");
   $("mcp").hidden=true;
   if(p?.webOnly&&p.role==="owner"){
@@ -270,7 +270,7 @@ async function show(){
       option.value=c.id;option.textContent=(c.name||"Connected app")+" ("+c.hosts+" · "+c.id.slice(-8)+")"+(c.enabled?" — on":"");return option;
     }));
     syncMcp();$("mcp").hidden=false;
-    message($("mode"),connections.some(c=>c.enabled)?"Browser logging is on. You’ve allowed at least one connected app to read records.":"Private browser logging. No connected app can read this profile.");
+    message($("mode"),connections.some(c=>c.enabled)?"Web-only · App read access enabled":"Web-only · No app access");
   }
   if(p)await timeline();
 }
@@ -355,7 +355,7 @@ export async function careLog(request:Request,db:D1Database,getActor:()=>Promise
       LEFT JOIN care_entry_photo p ON p.event_id=e.id WHERE e.id=? AND c.archived_at IS NULL AND m.actor_id=?`).bind(eventId,actor).first();
     if(!row)return json({error:"Care entry unavailable"},404);
     if(info)return json({hasPhoto:!!row.hasPhoto,canRemovePhoto:!!row.canRemovePhoto});
-    return new Response('<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Wilhelmina · Care photo</title><link rel="stylesheet" href="'+styleRoute+'"><link rel="stylesheet" href="/log/style.css"><script src="/log/attach.js" defer></script>'+navigation("log")+'<main class="care-main">'+heading("Care entry photo","DAILY CARE","Optional attachment") +'<section><p>Optional. This photo will be stored in Mina and is visible to signed-in caregivers on this profile. It is not sent to your MCP app.</p><div id="attach-photo" data-event-id="'+eventId+'"></div><p id="photo-status" role="status"></p><p><a href="/log">Back to the care log</a></p></section></main>'+footer(true),{headers:{...privateHeaders,"Content-Type":"text/html;charset=utf-8","Content-Security-Policy":csp}});
+    return new Response('<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Wilhelmina · Care photo</title><link rel="stylesheet" href="'+styleRoute+'"><link rel="stylesheet" href="/log/style.css"><script src="/log/attach.js" defer></script>'+navigation("log")+'<main class="care-main">'+heading("Care entry photo","","") +'<section><p>Visible to this profile’s caregivers. Not shared via MCP.</p><div id="attach-photo" data-event-id="'+eventId+'"></div><p id="photo-status" role="status"></p><p><a href="/log">Back to the care log</a></p></section></main>'+footer(true),{headers:{...privateHeaders,"Content-Type":"text/html;charset=utf-8","Content-Security-Policy":csp}});
   }
   const photo=path.match(/^\/log\/photo\/([a-f0-9-]{36})$/i);
   if(photo&&["GET","POST","DELETE"].includes(request.method)){

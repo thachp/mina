@@ -28,9 +28,9 @@ export function footer(_signedIn:boolean,origin=""){
   return '<footer class="site-footer"><div class="site-foot-inner"><div><strong>Wilhelmina</strong><p>© 2026 Wilhelmina</p></div><nav aria-label="Footer">'+links.map(([path,label])=>'<a href="'+origin+path+'">'+label+'</a>').join("")+'</nav></div></footer>';
 }
 export function heading(title:string,kicker:string,description:string){
-  return '<div class="page-intro"><p class="eyebrow">'+kicker+'</p><h1>'+title+'</h1><p class="intro-copy">'+description+'</p></div>';
+  return '<div class="page-intro">'+(kicker?'<p class="eyebrow">'+kicker+'</p>':"")+'<h1>'+title+'</h1>'+(description?'<p class="intro-copy">'+description+'</p>':"")+'</div>';
 }
-export const styleRoute="/app.v10.css";
+export const styleRoute="/app.v11.css";
 const css=`
 :root{color-scheme:light;--bg:#f7f5ef;--surface:#fffdfa;--ink:#23342b;--muted:#53665b;--green:#245e45;--green-dark:#1b4c37;--wash:#e5eee4;--line:#d8e1d7;--focus:#a35e21;--radius:1rem;--shell:68rem;--pad:clamp(.9rem,4vw,2.5rem);font:16px/1.48 system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;color:var(--ink);background:var(--bg)}
 *{box-sizing:border-box}[hidden]{display:none!important}body{margin:0}main{max-width:var(--shell);margin:0 auto;padding:clamp(1rem,3vw,2rem) var(--pad) 2.75rem}.site-header{background:var(--surface);border-bottom:1px solid var(--line)}.site-head-inner{margin:0 auto;max-width:var(--shell);padding:.65rem var(--pad);display:flex;align-items:center;justify-content:space-between;gap:.6rem 1.4rem}
