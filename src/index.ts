@@ -5,25 +5,28 @@ import {oauthProviderAuthServerMetadata} from "@better-auth/oauth-provider";
 import {createMcpHandler,McpServer} from "@modelcontextprotocol/server";
 import {D1Dialect} from "kysely-d1";
 import {ZodError} from "zod";
-import {tracker,eventInput,queryInput,Failure} from "./store.js";
+import {tracker,eventInput,queryInput,Failure} from "./store.ts";
 
+interface Env {
+  DB: D1Database; BASE_URL: string; BETTER_AUTH_SECRET: string; SETUP_CODE?: string; ALLOW_DCR?: string;
+}
 const scope="mcp:access";
-const json=(body,status=200)=>Response.json(body,{status,headers:{"Cache-Control":"no-store"}});
+const json=(body: unknown,status=200)=>Response.json(body,{status,headers:{"Cache-Control":"no-store"}});
 const pageHeaders={"Content-Type":"text/html; charset=utf-8","Cache-Control":"no-store","Referrer-Policy":"no-referrer","X-Content-Type-Options":"nosniff","Content-Security-Policy":"default-src 'none'; script-src 'self'; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"};
-function originOf(env){
+function originOf(env: Env){
   const url=new URL(env.BASE_URL);
   if(url.href!==url.origin+"/" || (url.protocol!=="https:" && !(url.protocol==="http:"&&["localhost","127.0.0.1"].includes(url.hostname)))) throw Error("Invalid base URL");
   return url.origin;
 }
-export function authOptions(env){
+export function authOptions(env: Env){
   const origin=originOf(env);
   if(!env.BETTER_AUTH_SECRET || env.BETTER_AUTH_SECRET.length<32) throw Error("Missing auth secret");
   return {
     baseURL:origin, secret:env.BETTER_AUTH_SECRET, trustedOrigins:[origin],
-    database:{dialect:new D1Dialect({database:env.DB}),type:"sqlite",transaction:false},
+    database:{dialect:new D1Dialect({database:env.DB}),type:"sqlite" as const,transaction:false},
     disabledPaths:["/token"],
     emailAndPassword:{enabled:true,minPasswordLength:12},
-    rateLimit:{enabled:true,storage:"database",window:60,max:120},
+    rateLimit:{enabled:true,storage:"database" as const,window:60,max:120},
     plugins:[jwt({disableSettingJwtHeader:true}),mcp({
       loginPage:"/sign-in",consentPage:"/consent",resource:origin+"/mcp",
       scopes:["openid","offline_access",scope],
@@ -34,15 +37,15 @@ export function authOptions(env){
     })]
   };
 }
-function errorReply(e){
+function errorReply(e: unknown){
   if(e instanceof Failure) return json({error:e.message},e.status);
   if(e instanceof ZodError) return json({error:"Invalid input",fields:e.issues.map(x=>({path:x.path,message:x.message}))},400);
   return json({error:"Request failed"},500);
 }
-function toolResult(work){
-  return work.then(value=>({content:[{type:"text",text:JSON.stringify(value)}]})).catch(e=>({isError:true,content:[{type:"text",text:e instanceof Failure?e.message:e instanceof ZodError?"Invalid event or date range":"Request failed"}]}));
+function toolResult(work: Promise<unknown>){
+  return work.then(value=>({content:[{type:"text" as const,text:JSON.stringify(value)}]})).catch(e=>({isError:true,content:[{type:"text" as const,text:e instanceof Failure?e.message:e instanceof ZodError?"Invalid event or date range":"Request failed"}]}));
 }
-function handlerFor(db,actor){
+function handlerFor(db: D1Database,actor: string){
   const t=tracker(db,actor);
   return createMcpHandler(()=>{
     const server=new McpServer({name:"Caregiver tracker",version:"0.1.0"});
@@ -53,7 +56,7 @@ function handlerFor(db,actor){
   },{legacy:"stateless"});
 }
 
-const form=(name,body)=>new Response('<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>'+name+'</title><h1>'+name+'</h1>'+body+'<p id="status" role="status"></p><script src="/ui.js" defer></script></html>',{headers:pageHeaders});
+const form=(name: string,body: string)=>new Response('<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>'+name+'</title><h1>'+name+'</h1>'+body+'<p id="status" role="status"></p><script src="/ui.js" defer></script></html>',{headers:pageHeaders});
 const htmlLogin='<form id="login"><label>Email <input name="email" type="email" required></label><br><label>Password <input name="password" type="password" required minlength="12"></label><br><button>Sign in</button></form><p><a href="/setup">Set up a caregiver account</a></p>';
 const htmlSetup='<form id="setup"><label>Name <input name="name" required></label><br><label>Email <input name="email" type="email" required></label><br><label>Password <input name="password" type="password" required minlength="12"></label><br><label>Setup code <input name="setupCode" type="password" required></label><br><button>Create account</button></form>';
 const htmlManage='<p>Share your Account ID with the profile owner so they can invite you.</p><pre id="state"></pre><form id="child"><h2>New profile</h2><label>Profile label <input name="label" required maxlength="60"></label><br><label>Time zone <input name="timezone" value="America/Los_Angeles" required></label><br><button>Create profile</button></form><form id="invite"><h2>Invite caregiver</h2><label>Profile ID <input name="childId" required></label><br><label>Caregiver account ID <input name="accountId" required></label><br><button>Generate private invite code</button></form><form id="accept"><h2>Accept invite</h2><label>Invite code <input name="code" required></label><br><button>Accept</button></form><form id="revoke"><h2>Remove caregiver</h2><label>Profile ID <input name="childId" required></label><br><label>Caregiver account ID <input name="accountId" required></label><br><button>Revoke access</button></form>';
@@ -72,7 +75,7 @@ bind("accept",async d=>{await call("/manage/accept",d);status.textContent="Invit
 bind("revoke",async ({childId,...d})=>{await call("/manage/children/"+encodeURIComponent(childId)+"/revoke",d);status.textContent="Access revoked";});
 refresh().catch(e=>{status.textContent=e.message;});
 `;
-export default {async fetch(request,env){
+export default {async fetch(request: Request,env: Env){
   try {
     const url=new URL(request.url), origin=originOf(env), path=url.pathname;
     if(url.origin!==origin) return json({error:"Unknown host"},404);
@@ -98,7 +101,7 @@ export default {async fetch(request,env){
     }
     if(request.method==="POST"&&request.headers.get("Origin")!==origin) return json({error:"Origin denied"},403);
     if(path==="/signup"&&request.method==="POST"){
-      const {setupCode,email,password,name}=await request.json();
+      const {setupCode,email,password,name}=await request.json<{setupCode?:string,email?:string,password?:string,name?:string}>();
       if(!env.SETUP_CODE || env.SETUP_CODE.length<32 || setupCode!==env.SETUP_CODE) return json({error:"Invalid setup code"},403);
       return await auth.handler(new Request(origin+"/api/auth/sign-up/email",{method:"POST",headers:{"content-type":"application/json",origin},body:JSON.stringify({email,password,name})}));
     }
@@ -112,7 +115,7 @@ export default {async fetch(request,env){
     if(path==="/manage/children") return json(await t.create(payload),201);
     if(path==="/manage/accept") return json(await t.accept(payload));
     const match=path.match(/^\/manage\/children\/([\da-f-]{36})\/(invite|revoke)$/i);
-    if(match) return json(await t[match[2]](match[1],payload));
+    if(match) return json(await (match[2]==="invite"?t.invite(match[1],payload):t.revoke(match[1],payload)));
     return json({error:"Not found"},404);
   } catch(e){return errorReply(e);}
 }};

@@ -28,22 +28,25 @@ export const queryInput = z.object({
   limit:z.number().int().min(1).max(100).default(50),
 }).strict().refine(q => Date.parse(q.to) > Date.parse(q.from) && Date.parse(q.to)-Date.parse(q.from) <= 93*86400000, "Choose a date range of at most 93 days");
 const id = () => crypto.randomUUID();
-const digest = async x => Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(x))),b=>b.toString(16).padStart(2,"0")).join("");
-export class Failure extends Error { constructor(status,message){super(message);this.status=status;} }
+const digest = async (x: string) => Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(x))),b=>b.toString(16).padStart(2,"0")).join("");
+export class Failure extends Error { readonly status: number; constructor(status: number,message: string){super(message);this.status=status;} }
 const deny = () => new Failure(403,"Access denied");
-export function tracker(db, actor){
-  const stmt = (sql,...args)=>db.prepare(sql).bind(...args);
+interface EventRow {
+  id: string; kind: string; occurred_at: string; recorded_at: string; actor_id: string; details: string;
+}
+export function tracker(db: D1Database, actor: string){
+  const stmt = (sql: string,...args: (string | number)[])=>db.prepare(sql).bind(...args);
   return {
     async list(){
       return (await stmt("SELECT c.id,c.label,c.timezone,m.role FROM child c JOIN membership m ON m.child_id=c.id WHERE m.actor_id=? ORDER BY c.id",actor).all()).results;
     },
-    async create(input){
+    async create(input: unknown){
       const {label,timezone}=z.object({label:z.string().trim().min(1).max(60),timezone:z.string().max(80).refine(x=>{try{new Intl.DateTimeFormat("en",{timeZone:x});return true;}catch{return false;}})}).strict().parse(input);
       const childId=id();
       await db.batch([stmt("INSERT INTO child VALUES (?,?,?)",childId,label,timezone),stmt("INSERT INTO membership VALUES (?,?,'owner')",childId,actor)]);
       return {childId,label,timezone};
     },
-    async invite(childId,input){
+    async invite(childId: string,input: unknown){
       const {accountId}=z.object({accountId:z.string().min(1).max(128)}).strict().parse(input);
       if(accountId===actor) throw new Failure(400,"Choose the other caregiver's account ID");
       const code=id(), expires=Date.now()+86400000;
@@ -51,13 +54,13 @@ export function tracker(db, actor){
       if(!result.meta.changes) throw deny();
       return {code,expiresAt:new Date(expires).toISOString()};
     },
-    async accept(input){
+    async accept(input: unknown){
       const {code}=z.object({code:uuid}).strict().parse(input);
       const row=await stmt("UPDATE invitation SET accepted_at=? WHERE digest=? AND invitee=? AND accepted_at IS NULL AND expires_at>? RETURNING child_id",Date.now(),await digest(code),actor,Date.now()).first();
       if(!row) throw deny();
       return {childId:row.child_id};
     },
-    async revoke(childId,input){
+    async revoke(childId: string,input: unknown){
       const {accountId}=z.object({accountId:z.string().min(1).max(128)}).strict().parse(input);
       const allowed="EXISTS(SELECT 1 FROM membership WHERE child_id=? AND actor_id=? AND role='owner')";
       const [owner]=await db.batch([
@@ -68,21 +71,21 @@ export function tracker(db, actor){
       if(!owner.results.length) throw deny();
       return {ok:true};
     },
-    async log(input){
+    async log(input: unknown){
       const {childId,idempotencyKey:key,event:{kind,occurredAt,details}}=eventInput.parse(input);
       const payload=JSON.stringify(details), rowId=id();
       const [,found]=await db.batch([
         stmt("INSERT INTO event SELECT ?,?,?,?,?,?,?,? WHERE EXISTS(SELECT 1 FROM membership WHERE child_id=? AND actor_id=?) ON CONFLICT(child_id,actor_id,key) DO NOTHING",rowId,childId,actor,kind,occurredAt,new Date().toISOString(),key,payload,childId,actor),
         stmt("SELECT id,kind,occurred_at,details FROM event WHERE child_id=? AND actor_id=? AND key=? AND EXISTS(SELECT 1 FROM membership WHERE child_id=? AND actor_id=?)",childId,actor,key,childId,actor)
       ]);
-      const row=found.results[0];
+      const row=found.results[0] as EventRow | undefined;
       if(!row) throw deny();
       if(row.kind!==kind || row.occurred_at!==occurredAt || row.details!==payload) throw new Failure(409,"That logging key belongs to a different event");
       return {eventId:row.id,occurredAt};
     },
-    async query(input){
+    async query(input: unknown){
       const q=queryInput.parse(input);
-      const args=[q.childId,q.from,q.to,actor];
+      const args: (string | number)[]=[q.childId,q.from,q.to,actor];
       let filter="";
       if(q.kind){filter+=" AND kind=?";args.push(q.kind);}
       if(q.cursor){filter+=" AND (occurred_at,id)>(?,?)";args.push(q.cursor.at,q.cursor.id);}
@@ -91,9 +94,9 @@ export function tracker(db, actor){
         stmt("SELECT id,kind,occurred_at,recorded_at,actor_id,details FROM event WHERE child_id=? AND occurred_at>=? AND occurred_at<? AND EXISTS(SELECT 1 FROM membership WHERE child_id=event.child_id AND actor_id=?)"+filter+" ORDER BY occurred_at,id LIMIT ?",...args,q.limit+1)
       ]);
       if(!access.results.length) throw deny();
-      const page=data.results.slice(0,q.limit);
+      const page=(data.results as unknown as EventRow[]).slice(0,q.limit);
       const last=page.at(-1);
-      return {timezone:access.results[0].timezone,events:page.map(e=>({id:e.id,kind:e.kind,occurredAt:e.occurred_at,recordedAt:e.recorded_at,recordedBy:e.actor_id,details:JSON.parse(e.details)})),nextCursor:data.results.length>q.limit?{at:last.occurred_at,id:last.id}:null};
+      return {timezone:(access.results[0] as {timezone: string}).timezone,events:page.map(e=>({id:e.id,kind:e.kind,occurredAt:e.occurred_at,recordedAt:e.recorded_at,recordedBy:e.actor_id,details:JSON.parse(e.details)})),nextCursor:last&&data.results.length>q.limit?{at:last.occurred_at,id:last.id}:null};
     }
   };
 }

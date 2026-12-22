@@ -5,7 +5,7 @@ const databaseId = process.env.MINA_STAGING_DATABASE_ID;
 export default defineConfig({
   worker: defineWorker({
     name: "mina-caregiver-staging",
-    entrypoint: "./src/index.js",
+    entrypoint: "./src/index.ts",
     compatibilityDate: "2026-12-17",
     compatibilityFlags: ["nodejs_compat"],
     env: {

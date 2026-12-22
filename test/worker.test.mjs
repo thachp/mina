@@ -7,7 +7,7 @@ import {randomUUID,randomBytes,createHash} from "node:crypto";
 const base="http://localhost:8787";
 const setup=randomBytes(24).toString("hex");
 test("Cloudflare Worker: OAuth and MCP caregiver lifecycle",async()=>{
-  const {outputFiles}=await build({entryPoints:["src/index.js"],bundle:true,format:"esm",platform:"neutral",mainFields:["module","main"],external:["node:*","cloudflare:*"],write:false});
+  const {outputFiles}=await build({entryPoints:["src/index.ts"],bundle:true,format:"esm",platform:"neutral",mainFields:["module","main"],external:["node:*","cloudflare:*"],write:false});
   const mf=new Miniflare(convertV4MiniflareOptions({modules:true,script:outputFiles[0].text,d1Databases:["DB"],compatibilityDate:"2026-12-17",compatibilityFlags:["nodejs_compat"],bindings:{BASE_URL:base,BETTER_AUTH_SECRET:randomBytes(32).toString("hex"),SETUP_CODE:setup,ALLOW_DCR:"true"}}));
   try{
     const db=await mf.getD1Database("DB");
