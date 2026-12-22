@@ -90,13 +90,59 @@ export function summarize(timezone:string,now:number,rows:Row[],latest:Row[],rec
   return {timezone,days,weights,lengths,lastWeight:val?.success?{at:lastWeight!.occurred_at,...val.data}:null,lastFeeding:feeding?.occurred_at??null,lastDiaper:diaper?.occurred_at??null};
 }
 
+export const careSummaryInput=z.object({childId:z.uuid()}).strict();
+type ActiveTimer={id:string;started_at:string};
+export function handoffSummary(summary:ReturnType<typeof summarize>,latest:Row[],timer:ActiveTimer|null,now:number,timerAvailable:boolean){
+  const day=summary.days.at(-1)!;
+  const last=(k:Kind)=>latest.find(r=>r.kind===k);
+  const feeding=last("feeding"),diaper=last("diaper"),sleep=last("sleep");
+  const details=(r:Row|undefined)=>r?JSON.parse(r.details):{};
+  const f=details(feeding),d=details(diaper),s=details(sleep);
+  const consumedKnown=typeof f.consumedMl==="number"&&(f.certainty==="measured"||f.certainty==="estimated");
+  const end=Date.parse(s.endedAt??"");
+  const ended=Number.isFinite(end)&&sleep&&end>Date.parse(sleep.occurred_at)&&end<=now;
+  return {
+    asOf:new Date(now).toISOString(),timezone:summary.timezone,localDate:day.date,
+    lastFeeding:feeding?{at:feeding.occurred_at,offeredMl:typeof f.offeredMl==="number"?f.offeredMl:null,consumedMl:consumedKnown?f.consumedMl:null,certainty:consumedKnown?f.certainty:"unknown"}:null,
+    lastDiaper:diaper?{at:diaper.occurred_at,type:d.type}:null,
+    lastSleep:sleep?{startedAt:sleep.occurred_at,endedAt:ended?s.endedAt:null,wakeTimeKnown:!!ended,startEstimated:s.startEstimated===true,endEstimated:!!ended&&s.endEstimated===true}:null,
+    activeSleepTimer:timerAvailable&&timer?{timerId:timer.id,startedAt:timer.started_at,elapsedMinutes:Math.max(0,Math.floor((now-Date.parse(timer.started_at))/60000)),status:"running" as const}:null,
+    sleepTimerAvailable:timerAvailable,
+    today:{feedings:day.feeds,milkConsumedMl:day.measured+day.estimated?day.consumedMl:null,measuredMilkMl:day.measured?day.measuredMl:null,estimatedMilkMl:day.estimated?day.estimatedMl:null,measuredFeedings:day.measured,estimatedFeedings:day.estimated,unknownFeedings:day.unknown,diaperChanges:day.diapers,wetDiapers:day.wet,soiledDiapers:day.soiled,knownSleepMinutes:day.sleepMinutes,estimatedSleepMinutes:day.estimatedSleepMinutes,sleepEntriesWithoutKnownEnd:day.unendedSleep},
+    note:"Only logged records are included. Null or zero entries do not prove nothing happened. A running timer does not prove the child is asleep; confirm with a caregiver before closing it."
+  };
+}
+// This tool is intentionally narrower than query_events for opt-in browser-only
+// profiles: a summary with an active timer is exposed only to MCP-enabled members.
+export async function getCareSummary(db:D1Database,actor:string,input:unknown,now=Date.now()){
+  const {childId}=careSummaryInput.parse(input),until=new Date(now).toISOString();
+  const member=" FROM child c JOIN membership m ON m.child_id=c.id WHERE c.archived_at IS NULL AND c.web_only=0 AND m.actor_id=?";
+  const accepted=await db.prepare("SELECT c.timezone"+member+" AND c.id=?").bind(actor,childId).first<{timezone:string}>();
+  if(!accepted)throw new Failure(403,"Care summary unavailable for this account or profile.");
+  const window=careWindow(accepted.timezone,now),start=new Date(window.bounds[6]).toISOString();
+  const event="SELECT kind,occurred_at,details FROM event WHERE child_id=? AND occurred_at<=? AND EXISTS(SELECT 1"+member+" AND c.id=event.child_id)";
+  const q=(extra:string,...values:string[])=>db.prepare(event+" "+extra).bind(childId,until,actor,...values);
+  const [permission,daily,feeding,diaper,sleep,timer]=await db.batch<Row|ActiveTimer>([
+    db.prepare("SELECT c.timezone"+member+" AND c.id=?").bind(actor,childId),
+    q("AND ((occurred_at>=? AND kind IN ('feeding','diaper','sleep')) OR (kind='sleep' AND occurred_at<? AND json_extract(details,'$.endedAt')>?)) ORDER BY occurred_at,id LIMIT 2001",start,start,start),
+    q("AND kind='feeding' ORDER BY occurred_at DESC,id DESC LIMIT 1"),q("AND kind='diaper' ORDER BY occurred_at DESC,id DESC LIMIT 1"),q("AND kind='sleep' ORDER BY occurred_at DESC,id DESC LIMIT 1"),
+    db.prepare("SELECT id,started_at FROM sleep_timer WHERE child_id=? AND ended_at IS NULL AND started_at<=? AND EXISTS(SELECT 1"+member+" AND c.id=sleep_timer.child_id)").bind(childId,until,actor)
+  ]);
+  if(!permission.results.length)throw new Failure(403,"Care summary unavailable for this account or profile.");
+  if(daily.results.length>2000)throw new Failure(409,"Too many entries for a complete handoff summary.");
+  const latest=[...feeding.results,...diaper.results,...sleep.results] as Row[];
+  const summary=summarize(accepted.timezone,now,daily.results as Row[],latest,[],window);
+  return {childId,...handoffSummary(summary,latest,(timer.results[0] as ActiveTimer|undefined)??null,now,true)};
+}
+
 const page='<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Wilhelmina · Dashboard</title><link rel="stylesheet" href="'+styleRoute+'"><link rel="stylesheet" href="/dashboard.css"><script src="/dashboard.js" defer></script><body>'+navigation("dashboard")+'<main>'+
 '<section class="dashboard-head">'+heading("Care dashboard","AT A GLANCE","Today’s care and the last seven days.")+
 '<div class="dashboard-filters panel"><label for="profile">Care profile</label><select id="profile"></select><label for="unit">Units</label><select id="unit"><option value="us">US (fl oz, lb)</option><option value="metric">Metric (mL, kg)</option></select><button id="refresh">Refresh</button></div><p id="status" role="status">Loading your profiles…</p></section>'+
-'<div id="report" hidden><div class="section-title"><h2>Today</h2><p id="zone"></p></div><div id="cards" class="cards"></div>'+chartMarkup+'<section class="panel history"><h2>Last 7 days</h2><p>Milk includes estimated amounts. “Both” diapers count in both columns.</p><table><caption class="sr">Daily amounts and care totals</caption><thead><tr><th scope="col">Day</th><th scope="col">Milk</th><th scope="col">Wet</th><th scope="col">Soiled</th><th scope="col">Sleep</th></tr></thead><tbody id="days"></tbody></table><p class="note">A dash means no usable amount was logged. Sleep excludes unknown wake-up times. A ~ marks an estimated duration; overlaps count once.</p></section><section class="panel weights"><h2>Recent weights</h2><p>Recorded measurements from the last 30 days, up to 30 entries.</p><ul id="weights"></ul></section><section class="panel weights"><h2>Recent lengths</h2><p>Infant length measured lying down. Home and clinic measurements are marked separately.</p><ul id="lengths"></ul></section></div></main>'+footer(true)+'</body></html>';
+'<div id="report" hidden><section class="panel handoff" aria-labelledby="handoff-title"><div class="section-title"><h2 id="handoff-title">Caregiver handoff</h2><p id="handoff-asof"></p></div><div id="handoff-items" class="handoff-items"></div><p class="note handoff-note">Based on logged records. A running timer does not confirm that your baby is still asleep.</p></section><div class="section-title"><h2>Today</h2><p id="zone"></p></div><div id="cards" class="cards"></div>'+chartMarkup+'<section class="panel history"><h2>Last 7 days</h2><p>Milk includes estimated amounts. “Both” diapers count in both columns.</p><table><caption class="sr">Daily amounts and care totals</caption><thead><tr><th scope="col">Day</th><th scope="col">Milk</th><th scope="col">Wet</th><th scope="col">Soiled</th><th scope="col">Sleep</th></tr></thead><tbody id="days"></tbody></table><p class="note">A dash means no usable amount was logged. Sleep excludes unknown wake-up times. A ~ marks an estimated duration; overlaps count once.</p></section><section class="panel weights"><h2>Recent weights</h2><p>Recorded measurements from the last 30 days, up to 30 entries.</p><ul id="weights"></ul></section><section class="panel weights"><h2>Recent lengths</h2><p>Infant length measured lying down. Home and clinic measurements are marked separately.</p><ul id="lengths"></ul></section></div></main>'+footer(true)+'</body></html>';
 const css=chartCss+`
 .dashboard-head{margin-bottom:1.2rem}.dashboard-filters{display:grid;grid-template-columns:minmax(0,2fr) minmax(0,1fr) auto;grid-template-areas:"profile-label units-label ." "profile units refresh";gap:.25rem .65rem;align-items:end}.dashboard-filters label{font-size:.83rem;color:var(--muted)}.dashboard-filters label[for=profile]{grid-area:profile-label}.dashboard-filters label[for=unit]{grid-area:units-label}.dashboard-filters select{width:100%;min-width:0}.dashboard-filters #profile{grid-area:profile}.dashboard-filters #unit{grid-area:units}.dashboard-filters #refresh{grid-area:refresh}.dashboard-head [role=status]{color:var(--muted);margin:.5rem 0 0}.section-title{display:flex;align-items:baseline;justify-content:space-between;gap:.5rem;flex-wrap:wrap;margin:0 0 .6rem}.section-title h2,.section-title p{margin:0}#zone{color:var(--muted);font-size:.78rem;overflow-wrap:anywhere}
 .cards{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:.72rem;margin-bottom:1rem}.card{min-width:0}.card h3{font:700 .88rem system-ui,sans-serif;margin:.22rem 0 .45rem}.card strong{display:block;font:700 clamp(1.25rem,3.8vw,1.92rem)/1.05 Georgia,serif;letter-spacing:-.025em}.card strong.missing{color:var(--muted);font:650 1.1rem/1.1 system-ui,sans-serif;letter-spacing:0}.card p,.note,.history>p,.weights>p{font-size:.86rem;color:var(--muted);margin:.45rem 0}.card p:last-child{margin:0}.card .card-note{margin:.52rem 0 .22rem}.card .card-time{font-size:.78rem;color:var(--green-dark)}.tag{display:inline-flex;align-items:center;padding:.15rem .5rem;font-weight:700;font-size:.7rem;border-radius:99px;background:#e5eee4;color:#365d48}.card:nth-child(2) .tag{background:#f5eadd;color:#765334}.card:nth-child(3) .tag{background:#eae9f4;color:#514b70}.card:nth-child(4) .tag{background:#e5edf3;color:#315772}
+.handoff{margin-bottom:1rem}.handoff-items{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:.65rem}.handoff-items>div{padding:.3rem .75rem;border-right:1px solid var(--line);min-width:0}.handoff-items>div:last-child{border:0}.handoff-items h3{font:700 .85rem system-ui,sans-serif;color:var(--muted);margin:0 0 .35rem}.handoff-items strong{font-size:1.05rem;display:block;overflow-wrap:anywhere}.handoff-items p,#handoff-asof{font-size:.8rem;color:var(--muted);margin:.32rem 0 0}.handoff-note{border-top:1px solid var(--line);padding-top:.6rem}.handoff-items .timer-active{color:var(--green-dark)}@media(max-width:520px){.handoff-items{grid-template-columns:1fr;gap:.25rem}.handoff-items>div{padding:.55rem 0;border-right:0;border-bottom:1px solid var(--line)}.handoff-items>div:last-child{border:0}}
 .history,.weights{margin-bottom:.85rem}.history table{width:100%;border-collapse:collapse;table-layout:fixed}.history th,.history td{padding:.58rem .25rem;border-bottom:1px solid var(--line);text-align:right;font-variant-numeric:tabular-nums}.history th:first-child,.history td:first-child{text-align:left;width:22%}.history th:nth-child(2){width:25%}.history th:last-child{width:23%}.history tbody th{font-weight:650}.history thead th{font-size:.78rem;color:var(--muted);font-weight:700}.history tbody td{font-size:.87rem;overflow-wrap:anywhere}.history .today{background:#edf3e9}.history .today th{padding-left:.42rem}.history meter{display:block;width:min(4rem,100%);height:.46rem;margin:.06rem 0 0 auto;accent-color:#548569}.note{margin-top:.8rem!important}.weights ul{padding:0;margin:.65rem 0 0;list-style:none}.weights li{padding:.45rem 0;border-top:1px solid var(--line);display:flex;justify-content:space-between;gap:.65rem;flex-wrap:wrap}.weights li span{color:var(--muted);font-size:.86rem}.sr{position:absolute;clip-path:inset(50%);width:1px;height:1px;overflow:hidden}
 @media(max-width:780px){.cards{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media(max-width:520px){.dashboard-filters{grid-template-columns:minmax(0,1fr) auto;grid-template-areas:"profile-label profile-label" "profile profile" "units-label ." "units refresh"}.cards{gap:.55rem}.card h3{font-size:.84rem}.card .card-time{font-size:.74rem}.history th,.history td{padding:.5rem .12rem}.history th:first-child{width:21%}.history td:last-child{font-size:.8rem}}
@@ -119,6 +165,18 @@ function draw(b){
   const localDay=new Intl.DateTimeFormat("en-CA",{timeZone:b.timezone,year:"numeric",month:"2-digit",day:"2-digit"});
   const stamp=s=>s?"Last: "+(localDay.format(new Date(s)).replaceAll("/","-")===t.date?clock.format(new Date(s)):time.format(new Date(s))):"";
   $("zone").textContent=b.timezone.replaceAll("_"," ");
+  const h=b.handoff;
+  if(h){
+    $("handoff-asof").textContent="As of "+time.format(new Date(h.asOf));
+    const f=h.lastFeeding,d=h.lastDiaper,s=h.lastSleep,timer=h.activeSleepTimer;
+    const when=at=>at?time.format(new Date(at)):"";
+    const fValue=f?(f.consumedMl==null?"Amount unknown":fluid(f.consumedMl)+" drank"+(f.certainty==="estimated"?" (est.)":"")):"Not logged";
+    const fNote=f?when(f.at)+(f.offeredMl!=null?" · "+fluid(f.offeredMl)+" offered":""):"";
+    const dValue=d?(d.type==="both"?"Wet + soiled":d.type==="wet"?"Wet":"Soiled"):"Not logged";
+    const sValue=timer?"Timer running":s?(s.wakeTimeKnown?"Wake-up recorded":"Wake-up unknown"):"Not logged";
+    const sNote=timer?"Started "+when(timer.startedAt)+" · "+mins(timer.elapsedMinutes)+" elapsed":s?(s.wakeTimeKnown?"Ended "+when(s.endedAt)+(s.endEstimated?" (est.)":""):"Started "+when(s.startedAt)):(h.sleepTimerAvailable?"No timer running":"");
+    $("handoff-items").replaceChildren(...[["Last feeding",fValue,fNote],["Last diaper",dValue,d?when(d.at):""],["Sleep",sValue,sNote]].map(([label,value,note])=>{const x=el("div");x.append(el("h3",label));const amount=el("strong",value);if(label==="Sleep"&&timer)amount.className="timer-active";x.append(amount);if(note)x.append(el("p",note));return x;}));
+  }
   const weight=b.lastWeight;
   const tags=(...v)=>v.filter(Boolean).join(" · ");
   const cards=[
@@ -174,22 +232,26 @@ export async function dashboard(request:Request,db:D1Database,getActor:()=>Promi
   }
   if(path!=="/dashboard/data")return json({error:"Not found"},404);
   const childId=z.uuid().parse(url.searchParams.get("profile"));
-  const accepted=await db.prepare("SELECT c.timezone"+member+" AND c.id=?").bind(actor,childId).first<{timezone:string}>();
+  const accepted=await db.prepare("SELECT c.timezone,c.web_only"+member+" AND c.id=?").bind(actor,childId).first<{timezone:string,web_only:number}>();
   if(!accepted)throw new Failure(404,"Care profile unavailable.");
   const now=Date.now(),until=new Date(now).toISOString(),window=careWindow(accepted.timezone,now);
   const start=new Date(window.bounds[0]).toISOString();
   const event="SELECT kind,occurred_at,details FROM event WHERE child_id=? AND occurred_at<=? AND EXISTS(SELECT 1"+member+" AND c.id=event.child_id)";
   const query=(extra:string,...values:string[])=>db.prepare(event+" "+extra).bind(childId,until,actor,...values);
-  const [permission,daily,feed,diaper,weight,weights,lengths]=await db.batch<Row>([
-    db.prepare("SELECT c.timezone"+member+" AND c.id=?").bind(actor,childId),
+  const [permission,daily,feed,diaper,weight,weights,lengths,sleep,timer]=await db.batch<Row|ActiveTimer>([
+    db.prepare("SELECT c.timezone,c.web_only"+member+" AND c.id=?").bind(actor,childId),
     query("AND ((occurred_at>=? AND kind IN ('feeding','diaper','sleep')) OR (kind='sleep' AND occurred_at<? AND json_extract(details,'$.endedAt')>?)) ORDER BY occurred_at,id LIMIT 2001",start,start,start),
     query("AND kind='feeding' ORDER BY occurred_at DESC,id DESC LIMIT 1"),
     query("AND kind='diaper' ORDER BY occurred_at DESC,id DESC LIMIT 1"),
     query("AND kind='weight' ORDER BY occurred_at DESC,id DESC LIMIT 1"),
     query("AND kind='weight' AND occurred_at>=? ORDER BY occurred_at DESC,id DESC LIMIT 30",new Date(now-30*dayMs).toISOString()),
-    query("AND kind='length' AND occurred_at>=? ORDER BY occurred_at DESC,id DESC LIMIT 30",new Date(now-180*dayMs).toISOString())
+    query("AND kind='length' AND occurred_at>=? ORDER BY occurred_at DESC,id DESC LIMIT 30",new Date(now-180*dayMs).toISOString()),
+    query("AND kind='sleep' ORDER BY occurred_at DESC,id DESC LIMIT 1"),
+    db.prepare("SELECT id,started_at FROM sleep_timer WHERE child_id=? AND ended_at IS NULL AND started_at<=? AND EXISTS(SELECT 1"+member+" AND c.web_only=0 AND c.id=sleep_timer.child_id)").bind(childId,until,actor)
   ]);
   if(!permission.results.length)throw new Failure(404,"Care profile unavailable.");
   if(daily.results.length>2000)throw new Failure(409,"Too many entries for a complete seven-day summary.");
-  return json(summarize(accepted.timezone,now,daily.results,[...feed.results,...diaper.results,...weight.results],weights.results,window,lengths.results));
+  const latest=[...feed.results,...diaper.results,...weight.results,...sleep.results] as Row[];
+  const summary=summarize(accepted.timezone,now,daily.results as Row[],latest,weights.results as Row[],window,lengths.results as Row[]);
+  return json({...summary,handoff:handoffSummary(summary,latest,(timer.results[0] as ActiveTimer|undefined)??null,now,(permission.results[0] as unknown as {web_only:number}).web_only===0)});
 }

@@ -1,6 +1,6 @@
 import {test} from "node:test";
 import assert from "node:assert/strict";
-import {summarize} from "../src/dashboard.ts";
+import {summarize,handoffSummary} from "../src/dashboard.ts";
 const row=(kind,occurred_at,details)=>({kind,occurred_at,details:JSON.stringify(details)});
 test("Care dashboard follows Pacific calendar days across DST without inventing missing amounts",()=>{
   const now=Date.parse("2026-11-02T12:00:00Z");
@@ -40,4 +40,20 @@ test("Sleep totals separate estimates from known time and exclude an unknown end
   assert.equal(last.sleepMinutes,60);
   assert.equal(last.estimatedSleepMinutes,30);
   assert.equal(last.unendedSleep,1);
+});
+
+
+test("Handoff distinguishes a measured zero from missing milk and reports running timers without inferring sleep",()=>{
+  const now=Date.parse("2026-11-02T12:00:00Z");
+  const midnight=row("feeding","2026-11-02T07:59:59Z",{consumedMl:80,certainty:"measured"});
+  const zero=row("feeding","2026-11-02T08:05:00Z",{consumedMl:0,offeredMl:30,certainty:"measured"});
+  const unknown=row("feeding","2026-11-02T11:00:00Z",{offeredMl:40,certainty:"unknown"});
+  const diaper=row("diaper","2026-11-02T10:00:00Z",{type:"both"});
+  const nap=row("sleep","2026-11-02T10:15:00Z",{});
+  const latest=[unknown,diaper,nap];
+  const h=handoffSummary(summarize("America/Los_Angeles",now,[midnight,zero,unknown,diaper,nap],latest,[]),latest,{id:"synthetic-timer",started_at:"2026-11-02T11:30:00Z"},now,true);
+  assert.equal(h.localDate,"2026-11-02");assert.equal(h.today.milkConsumedMl,0);assert.equal(h.today.measuredMilkMl,0);assert.equal(h.today.estimatedMilkMl,null);assert.equal(h.today.unknownFeedings,1);
+  assert.equal(h.lastFeeding.consumedMl,null);assert.equal(h.lastFeeding.offeredMl,40);assert.equal(h.lastDiaper.type,"both");
+  assert.equal(h.lastSleep.wakeTimeKnown,false);assert.equal(h.activeSleepTimer.elapsedMinutes,30);assert.equal(h.activeSleepTimer.status,"running");
+  const empty=handoffSummary(summarize("America/Los_Angeles",now,[],[],[]),[],null,now,false);assert.equal(empty.today.milkConsumedMl,null);assert.equal(empty.lastFeeding,null);assert.equal(empty.activeSleepTimer,null);
 });

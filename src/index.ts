@@ -15,7 +15,7 @@ import {D1Dialect} from "kysely-d1";
 import {ZodError} from "zod";
 import {tracker,eventInput,editInput,mcpEventInput,photoInput,queryInput,profileInput,archiveInput,Failure} from "./store.ts";
 import {footer,heading,navigation,shellStyle,styleRoute,navScriptRoute,navScript} from "./shell.ts";
-import {dashboard} from "./dashboard.ts";
+import {dashboard,careSummaryInput,getCareSummary} from "./dashboard.ts";
 import {careLog} from "./care-log.ts";
 
 interface Env extends EmailInviteEnv, ProfileEmailEnv {
@@ -135,6 +135,7 @@ function handlerFor(env: Env,actor: string,connection: string,web:string){
     server.registerTool("query_events",{description:"Read events in a bounded inclusive-start, exclusive-end time range. Use the profile timezone for local days and follow cursors for totals. Separate estimated and unknown amounts from measured consumption. No entries means nothing was logged.",inputSchema:queryInput,annotations:{readOnlyHint:true,openWorldHint:false}},x=>toolResult(t.query(x)));
     if(connection){
       const sleep=sleepTimers(db,actor);
+      server.registerTool("get_care_summary",{description:"Get a read-only caregiver handoff for an MCP-enabled profile: last logged feeding, diaper and sleep, current running sleep timer if any, and today’s logged milk, diaper and sleep totals using the profile timezone. Measured, estimated and unknown amounts are separate. Missing records do not imply nothing happened, and a running timer does not prove the child is asleep. No notes or photos are returned.",inputSchema:careSummaryInput,annotations:{readOnlyHint:true,openWorldHint:false}},x=>toolResult(getCareSummary(db,actor,x)));
       server.registerTool("get_sleep_timer",{description:"Check for an active shared sleep timer on an MCP-enabled profile. A running timer means someone started it, not that the child is necessarily still asleep.",inputSchema:sleepStatusInput,annotations:{readOnlyHint:true,openWorldHint:false}},x=>toolResult(sleep.get(x)));
       server.registerTool("start_sleep_timer",{description:"Start a shared nap or sleep timer only when explicitly requested for now. Never start a second timer while one is running. If reviewExistingTimer is true, ask whether the earlier timer needs closing and at what time; do not guess or close it implicitly. Reuse the request UUID on retries. For a missed completed nap use log_event.",inputSchema:startSleepInput,annotations:{readOnlyHint:false,destructiveHint:false,idempotentHint:true,openWorldHint:false}},x=>toolResult(sleep.start(x)));
       server.registerTool("end_sleep_timer",{description:"Finish the exact timer only when explicitly requested. Use finish=now only if the wake-up is now; use finish=at_time with the reported wake-up timestamp and endEstimated for an approximate time, or finish=unknown when the time is unknown. Resolve local times against the profile time zone and ask when ambiguous. One sleep entry is saved automatically; do not also call log_event.",inputSchema:endSleepInput,annotations:{readOnlyHint:false,destructiveHint:false,idempotentHint:true,openWorldHint:false}},x=>toolResult(sleep.end(x)));

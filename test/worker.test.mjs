@@ -155,7 +155,7 @@ test("Cloudflare Worker: OAuth and MCP caregiver lifecycle",async()=>{
     const currentTools=await (await rpc(ownerApiToken,"tools/list",undefined,api)).text();
     assert.match(currentTools,/invite_caregiver_by_email/);
     assert.doesNotMatch(currentTools,/"name":"(?:invite_caregiver|accept_invite|accept_email_invite)"/);
-    for(const name of ["create_profile","invite_caregiver_by_email","archive_profile","get_sleep_timer","start_sleep_timer","end_sleep_timer"]) assert.match(currentTools,new RegExp(name));
+    for(const name of ["create_profile","invite_caregiver_by_email","archive_profile","get_care_summary","get_sleep_timer","start_sleep_timer","end_sleep_timer"]) assert.match(currentTools,new RegExp(name));
     assert.doesNotMatch(await (await rpc(ownerToken,"tools/list")).text(),/create_profile|invite_caregiver|accept_invite|archive_profile/);
     const created=await tool(ownerApiToken,"create_profile",{label:"Synthetic MCP-created profile",timezone:"America/Los_Angeles"},api);
     assert.notEqual(created.isError,true,JSON.stringify(created));
@@ -189,6 +189,10 @@ test("Cloudflare Worker: OAuth and MCP caregiver lifecycle",async()=>{
     assert.equal(Number(a.started)+Number(b.started),1);
     assert.equal(a.timerId,b.timerId);
     assert.equal(value(await tool(apiToken,"get_sleep_timer",{childId},api)).timer.timerId,a.timerId);
+    const handoff=value(await tool(apiToken,"get_care_summary",{childId},api));
+    assert.equal(handoff.activeSleepTimer.timerId,a.timerId);assert.equal(handoff.activeSleepTimer.status,"running");
+    assert.equal((await tool(outsiderApiToken,"get_care_summary",{childId},api)).isError,true);
+    assert.equal((await tool(ownerApiToken,"get_care_summary",{childId:privateId},api)).isError,true);
     const endArgs={childId,timerId:a.timerId};
     assert.equal((await tool(outsiderApiToken,"end_sleep_timer",endArgs,api)).isError,true);
     // The person who did not start the shared timer can close it.
@@ -303,6 +307,7 @@ test("Cloudflare Worker: OAuth and MCP caregiver lifecycle",async()=>{
     assert.equal((await tool(caregiverToken,"query_events",q)).isError,true);
     assert.equal((await tool(renewed.access_token,"query_events",q,api)).isError,true);
     assert.equal((await tool(ownerToken,"log_event",{...ev,idempotencyKey:randomUUID()})).isError,true);
+    assert.equal((await tool(ownerApiToken,"get_care_summary",{childId},api)).isError,true);
     const webEv={...ev,idempotencyKey:randomUUID(),event:{...ev.event,details:{offeredMl:55,consumedMl:0,certainty:"measured"}}};
     const written=await check(await webPost("/log/record",webEv,caregiver.cookie),201);
     assert.ok(written.eventId);
@@ -318,6 +323,7 @@ test("Cloudflare Worker: OAuth and MCP caregiver lifecycle",async()=>{
     await check(await webPost("/log/mcp-access",optIn,owner.cookie),200);
     assert.ok((await check(await webPost("/log/connections",{childId},owner.cookie),200)).connections.some(c=>c.id===client.client_id&&c.enabled));
     const opted=await tool(ownerApiToken,"query_events",{...q,kind:undefined},api);
+    assert.equal((await tool(ownerApiToken,"get_care_summary",{childId},api)).isError,true,"Read opt-in must not disclose timer or expand access");
     assert.notEqual(opted.isError,true,JSON.stringify(opted));
     assert.equal(JSON.parse((await tool(ownerApiToken,"query_events",lengthQuery,api)).content[0].text).events.length,0,"Existing opt-ins did not include length");
     const privateLength={...lengthEntry,childId,idempotencyKey:randomUUID()};

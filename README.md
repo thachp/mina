@@ -138,3 +138,7 @@ profiles. Record the original unit (inches or centimeters) and source (home,
 clinic, or not recorded). The length chart shows recorded values from the last
 180 days, not percentiles. Existing opt-in MCP read grants on browser-only
 profiles do not include this new measurement.
+
+### Caregiver handoff
+
+`get_care_summary` returns one bounded read-only snapshot for an authorized MCP-enabled profile, with the latest reported feeding, diaper, sleep, running timer and local-day totals. The dashboard uses the same presentation semantics for signed-in members. Missing amounts, estimated amounts and measured zero stay distinct. Completed sleep is clipped to the profile's local day with overlapping intervals counted once; unknown wake times are not guessed. A running timer is not a medical or real-time observation. Existing web-only per-app read grants do not authorize the new tool or timers.

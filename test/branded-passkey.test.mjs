@@ -299,6 +299,8 @@ test("Branded browser onboarding keeps the same passkey at the original issuer",
     await page.getByRole("button",{name:"Sign in with a passkey"}).click();
     await page.waitForURL(branded+"/dashboard",{timeout:5000});
     await page.getByRole("heading",{name:"Care dashboard",exact:true}).waitFor({timeout:3500});
+    await page.getByRole("heading",{name:"Caregiver handoff"}).waitFor({timeout:3500});
+    assert.ok(await page.locator("#handoff-items").getByText("Last feeding",{exact:true}).isVisible());
     await page.goto(branded+"/");await page.waitForURL(branded+"/dashboard",{timeout:3500});
     await page.locator("#account-menu summary").click();
     await page.locator("#account-menu").getByRole("link",{name:"New profile",exact:true}).click();
