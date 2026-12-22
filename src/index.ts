@@ -9,6 +9,7 @@ import {createMcpHandler,McpServer} from "@modelcontextprotocol/server";
 import {D1Dialect} from "kysely-d1";
 import {ZodError} from "zod";
 import {tracker,eventInput,mcpEventInput,photoInput,queryInput,profileInput,inviteInput,archiveInput,acceptInput,Failure} from "./store.ts";
+import {heading,navigation,shellStyle,styleRoute} from "./shell.ts";
 import {dashboard} from "./dashboard.ts";
 import {careLog} from "./care-log.ts";
 
@@ -17,7 +18,7 @@ interface Env extends EmailInviteEnv {
 }
 const scope="mcp:access";
 const json=(body: unknown,status=200)=>Response.json(body,{status,headers:{"Cache-Control":"no-store"}});
-const pageHeaders={"Content-Type":"text/html; charset=utf-8","Cache-Control":"no-store","Referrer-Policy":"no-referrer","X-Content-Type-Options":"nosniff","Content-Security-Policy":"default-src 'none'; script-src 'self'; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"};
+const pageHeaders={"Content-Type":"text/html; charset=utf-8","Cache-Control":"no-store","Referrer-Policy":"no-referrer","X-Content-Type-Options":"nosniff","Content-Security-Policy":"default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"};
 function originOf(env: Env){
   const url=new URL(env.BASE_URL);
   if(url.href!==url.origin+"/" || (url.protocol!=="https:" && !(url.protocol==="http:"&&["localhost","127.0.0.1"].includes(url.hostname)))) throw Error("Invalid base URL");
@@ -115,17 +116,19 @@ function handlerFor(db: D1Database,actor: string,connection: string,web:string){
   },{legacy:"stateless"});
 }
 
-const form=(name:string,body:string,inviteOrigin:string,compatibilityOrigin="")=>new Response(
-  '<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>'+name+
-  '</title><main data-invite-origin="'+inviteOrigin+'" data-compatibility-origin="'+compatibilityOrigin+'"><h1>'+name+'</h1>'+body+
+const form=(name:string,body:string,inviteOrigin:string,compatibilityOrigin="",manage=false)=>new Response(
+  '<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>'+name+' · Wilhelmina</title><link rel="stylesheet" href="'+styleRoute+'"><body>'+
+  navigation(manage?"manage":undefined,inviteOrigin)+'<main class="'+(manage?"settings-page":"account-page")+'" data-invite-origin="'+inviteOrigin+'" data-compatibility-origin="'+compatibilityOrigin+'">'+
+  (manage?heading("Manage","FAMILY SETTINGS","Manage profiles, invitations, and who can view the care log."):heading(name,"WILHELMINA",""))+
+  (manage?body:'<section class="panel">'+body+'</section>')+
   '<p id="status" role="status"></p>'+(compatibilityOrigin?'<p id="compatibility" hidden><a id="compatibility-link">Use the original sign-in address instead</a></p>':'')+
-  '</main><script src="/ui.js" defer></script></html>',{headers:pageHeaders});
+  '</main><script src="/ui.js" defer></script></body></html>',{headers:pageHeaders});
 
 const passwordLogin='<form id="login"><label>Email <input name="email" type="email" required></label><br><label>Password <input name="password" type="password" required minlength="12"></label><br><button>Sign in</button></form>';
 const htmlLogin='<p>Use your existing Mina passkey. If this is your first visit, open your private account invitation first.</p><form id="passkey-login"><button>Sign in with a passkey</button></form>';
 const htmlSetup='<form id="setup"><label>Name <input name="name" required></label><br><label>Email <input name="email" type="email" required></label><br><label>Password <input name="password" type="password" required minlength="12"></label><br><label>Setup code <input name="setupCode" type="password" required></label><br><button>Create account</button></form>';
 const htmlOnboard='<p>Use this private invitation to set up a passkey. The profile owner will confirm sharing separately.</p><form id="onboard"><button>Create passkey</button></form>';
-const htmlManage='<p>Share your Account ID with the profile owner so they can invite you.</p><pre id="state"></pre><form id="enrollment"><button>Create private account link</button></form><form id="child"><h2>New profile</h2><label>Profile label <input name="label" required maxlength="60"></label><br><label>Time zone <input name="timezone" value="America/Los_Angeles" required></label><br><button>Create profile</button></form><form id="invite"><h2>Invite caregiver</h2><p id="invite-review" hidden>Review the profile ID and recipient Account ID below before generating a private code. Nothing has been sent.</p><label>Profile ID <input name="childId" required></label><br><label>Caregiver account ID <input name="accountId" required></label><br><button>Generate private invite code</button></form><form id="accept"><h2>Accept invite</h2><label>Invite code <input name="code" required></label><br><button>Accept</button></form><section id="archived-profiles" hidden><h2>Archived profiles</h2><form id="restore"><label>Archived profile <select id="archived-choice" name="childId" required></select></label><p>Restoring brings back access for existing caregivers. Private profiles must grant app access again separately.</p><label><input type="checkbox" name="confirmed" required> Restore access to this profile</label><br><button>Restore profile</button></form></section><form id="revoke"><h2>Remove caregiver</h2><label>Profile ID <input name="childId" required></label><br><label>Caregiver account ID <input name="accountId" required></label><br><button>Revoke access</button></form>';
+const htmlManage='<div class="settings-top"><section><h2>Your account &amp; profiles</h2><p>Share your Account ID with the profile owner so they can invite you.</p><pre id="state"></pre></section></div><div class="settings-grid"><form id="enrollment"><h2>Invite someone to Mina</h2><p>Creates an account only. Profile access is a separate invitation.</p><button>Create private account link</button></form><form id="child"><h2>New profile</h2><label>Profile label <input name="label" required maxlength="60"></label><br><label>Time zone <input name="timezone" value="America/Los_Angeles" required></label><br><button>Create profile</button></form><form id="invite"><h2>Invite caregiver</h2><p id="invite-review" hidden>Review the profile ID and recipient Account ID below before generating a private code. Nothing has been sent.</p><label>Profile ID <input name="childId" required></label><br><label>Caregiver account ID <input name="accountId" required></label><br><button>Generate private invite code</button></form><form id="accept"><h2>Accept invite</h2><label>Invite code <input name="code" required></label><br><button>Accept</button></form><section id="archived-profiles" class="settings-full" hidden><h2>Archived profiles</h2><form id="restore"><label>Archived profile <select id="archived-choice" name="childId" required></select></label><p>Restoring brings back access for existing caregivers. Private profiles must grant app access again separately.</p><label><input type="checkbox" name="confirmed" required> Restore access to this profile</label><br><button>Restore profile</button></form></section><form id="revoke"><h2>Remove caregiver</h2><label>Profile ID <input name="childId" required></label><br><label>Caregiver account ID <input name="accountId" required></label><br><button>Revoke access</button></form></div>';
 const ui=`
 const status=document.querySelector("#status");
 const call=async(path,data)=>{const r=await fetch(path,data===undefined?{}:{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(data)});const b=await r.json();if(!r.ok)throw Error(b.error||b.message||"Request failed");return b;};
@@ -231,6 +234,7 @@ export default {async fetch(request: Request,env: Env){
   try {
     const url=new URL(request.url), origin=originOf(env), branded=brandedOrigins(env), path=url.pathname;
     if(url.origin!==origin && !branded.has(url.origin)) return json({error:"Unknown host"},404);
+    if(path===styleRoute&&request.method==="GET")return shellStyle();
     const issuer=betterAuth(authOptions(env)), resource=url.origin+"/mcp", web=browserOrigin(env);
     if(url.origin===origin&&path==="/.well-known/webauthn"&&request.method==="GET"){
       return json({origins:web===origin?[]:[web]});
@@ -250,7 +254,7 @@ export default {async fetch(request: Request,env: Env){
       // The new hostname is a distinct OAuth resource, not a token-forwarding alias.
       if(request.method==="GET"&&path==="/"){
         const primary=env.MCP_API_ORIGIN?new URL(env.MCP_API_ORIGIN).origin+"/mcp":resource;
-        return new Response('<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Wilhelmina</title><main><h1>Wilhelmina</h1><p>Private caregiver tracker. Test data only.</p><p><a href="'+web+'/log">Open the private care log</a> · <a href="'+web+'/dashboard">Care dashboard</a></p><p>MCP endpoint: <code>'+primary+'</code></p></main></html>',{headers:pageHeaders});
+        return new Response('<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Wilhelmina</title><link rel="stylesheet" href="'+styleRoute+'"><body>'+navigation(undefined,web)+'<main class="account-page">'+heading("Private care, together","WILHELMINA","A shared care log for family and caregivers.")+'<section class="panel"><p><a href="'+web+'/dashboard">Open the dashboard</a> · <a href="'+web+'/log">Open the care log</a></p><p>MCP endpoint: <code>'+primary+'</code></p></section></main></body></html>',{headers:pageHeaders});
       }
       if(url.origin!==web){
         if(request.method==="GET"&&(path==="/sign-in"||path==="/manage")){
@@ -265,7 +269,7 @@ export default {async fetch(request: Request,env: Env){
     }
     const actionOrigin=url.origin;
     const auth=actionOrigin===origin?issuer:betterAuth({...commonAuthOptions(env,actionOrigin),plugins:[browserPasskey(env,actionOrigin)]});
-    const page=(title:string,body:string)=>form(title,body,web,actionOrigin===origin?"":origin);
+    const page=(title:string,body:string,manage=false)=>form(title,body,web,actionOrigin===origin?"":origin,manage);
     if(["/dashboard","/dashboard.css","/dashboard.js","/dashboard/profiles","/dashboard/data"].includes(path)){
       if(actionOrigin!==web)return json({error:"Use the branded dashboard"},404);
       return await dashboard(request,env.DB,async()=>{const session=await auth.api.getSession({headers:request.headers});return session?.user.id??null;});
@@ -321,7 +325,7 @@ export default {async fetch(request: Request,env: Env){
         if(!session)return new Response(null,{status:302,headers:{"Cache-Control":"no-store",Location:"/sign-in"}});
         const recipient=actionOrigin===web?emailRecipient(env,session.user.id):null;
         const emailForm=recipient?'<section><h2>Email an account invitation</h2><p>To: '+recipient+'. This only sends a one-time test account link, not profile access.</p><form id="email-invite"><button>Send email invite</button></form></section>':"";
-        return page("Manage caregiver access",'<p><a href="'+web+'/log">Open the private care log</a> · <a href="'+web+'/dashboard">Care dashboard</a></p>'+emailForm+htmlManage);
+        return page("Manage caregiver access",(emailForm?'<div class="settings-top">'+emailForm+'</div>':"")+htmlManage,true);
       }
     }
     if(request.method==="POST"&&request.headers.get("Origin")!==actionOrigin) return json({error:"Origin denied"},403);

@@ -1,4 +1,5 @@
 import * as z from "zod";
+import {heading,navigation,styleRoute} from "./shell.ts";
 import {Failure} from "./store.ts";
 
 const headers={"Cache-Control":"private, no-store","Referrer-Policy":"no-referrer","X-Content-Type-Options":"nosniff","Cross-Origin-Resource-Policy":"same-origin"};
@@ -68,48 +69,75 @@ export function summarize(timezone:string,now:number,rows:Row[],latest:Row[],rec
   return {timezone,days,weights,lastWeight:val?.success?{at:lastWeight!.occurred_at,...val.data}:null,lastFeeding:feeding?.occurred_at??null,lastDiaper:diaper?.occurred_at??null};
 }
 
-const page='<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Wilhelmina · Care dashboard</title><link rel="stylesheet" href="/dashboard.css"><script src="/dashboard.js" defer></script><header><a href="/dashboard">Wilhelmina</a><nav><a href="/log">Care log</a><a href="/manage">Manage caregivers</a></nav></header><main><section class="mast"><p class="eyebrow">PRIVATE CARE DASHBOARD</p><h1>Today at a glance</h1><p>See what’s been logged, and when.</p><label>Care profile <select id="profile"></select></label> <button id="refresh">Refresh</button><p id="status" role="status">Loading your profiles…</p></section><div id="report" hidden><p id="zone"></p><div id="cards" class="cards"></div><section class="panel"><h2>Last 7 days</h2><p>Milk totals include amounts marked estimated. A diaper marked both counts in each column.</p><div class="table-wrap"><table><caption class="sr">Daily amounts and care totals</caption><thead><tr><th scope="col">Day</th><th scope="col">Milk drank</th><th scope="col">Wet</th><th scope="col">Soiled</th><th scope="col">Sleep logged</th></tr></thead><tbody id="days"></tbody></table></div><p class="note">Sleep totals use completed sessions, split at midnight. Overlapping sessions count once. A blank means no usable amount was logged, not necessarily zero.</p></section><section class="panel"><h2>Weight entries</h2><p>Measurements from the last 30 days, up to the latest 30. This is a log, not a growth assessment.</p><ul id="weights"></ul></section></div></main></html>';
+const page='<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Wilhelmina · Dashboard</title><link rel="stylesheet" href="'+styleRoute+'"><link rel="stylesheet" href="/dashboard.css"><script src="/dashboard.js" defer></script><body>'+navigation("dashboard")+'<main>'+
+'<section class="dashboard-head">'+heading("Care dashboard","AT A GLANCE","Today’s care and the last seven days.")+
+'<div class="dashboard-filters panel"><label for="profile">Care profile</label><select id="profile"></select><label for="unit">Units</label><select id="unit"><option value="us">US (fl oz, lb)</option><option value="metric">Metric (mL, kg)</option></select><button id="refresh">Refresh</button></div><p id="status" role="status">Loading your profiles…</p></section>'+
+'<div id="report" hidden><div class="section-title"><h2>Today</h2><p id="zone"></p></div><div id="cards" class="cards"></div><section class="panel history"><h2>Last 7 days</h2><p>Milk includes estimated amounts. “Both” diapers count in both columns.</p><table><caption class="sr">Daily amounts and care totals</caption><thead><tr><th scope="col">Day</th><th scope="col">Milk</th><th scope="col">Wet</th><th scope="col">Soiled</th><th scope="col">Sleep</th></tr></thead><tbody id="days"></tbody></table><p class="note">A dash means no usable amount was logged. Sleep includes completed sessions only; overlaps count once.</p></section><section class="panel weights"><h2>Recent weights</h2><p>Recorded measurements from the last 30 days, up to 30 entries.</p><ul id="weights"></ul></section></div></main></body></html>';
 const css=`
-:root{color:#24352b;background:#faf6ed;font:16px/1.5 system-ui,sans-serif}*{box-sizing:border-box}[hidden]{display:none!important}body{margin:0}header,main{max-width:66rem;margin:auto;padding:1rem clamp(1rem,4vw,2.6rem)}header{display:flex;justify-content:space-between;gap:.75rem;flex-wrap:wrap}header>a{font:700 1.25rem Georgia,serif}nav{display:flex;gap:1rem;flex-wrap:wrap}a{color:#245940;text-underline-offset:.16em}.mast{background:#e8efe1;border-radius:1.2rem;padding:clamp(1.2rem,4vw,2.2rem);border:1px solid #cedbc5}
-h1,h2{font-family:Georgia,serif;margin:.25rem 0 .45rem;line-height:1.12}h1{font-size:clamp(2.1rem,7vw,4rem)}h2{font-size:1.5rem}.eyebrow{font-size:.76rem;font-weight:750;letter-spacing:.13em;color:#395448;margin:0}.mast p:not(.eyebrow){margin:.5rem 0 1rem}label{font-weight:650}select,button{font:inherit;margin:.3rem .2rem;padding:.48rem .6rem;border:1px solid #78907b;border-radius:.5rem;background:#fff;color:inherit;max-width:100%;min-height:42px}button{background:#275840;color:#fff;cursor:pointer}
-.cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,12.5rem),1fr));gap:.8rem;margin:1rem 0}.card,.panel{background:#fffefa;border:1px solid #d9dfd2;border-radius:.9rem;padding:1rem}.card h2{font:700 .9rem system-ui,sans-serif;margin:0 0 .25rem}.card strong{display:block;font:700 1.55rem Georgia,serif}.card p,.note,#zone{font-size:.89rem;color:#486052}.card p{margin:.45rem 0 0}.panel{margin-bottom:1rem}.panel>p{margin:.4rem 0 .8rem}.table-wrap{overflow-x:auto}table{width:100%;border-collapse:collapse;min-width:27rem}th,td{padding:.55rem .4rem;border-bottom:1px solid #e3e8dc;text-align:right;white-space:nowrap}th:first-child,td:first-child{text-align:left}thead{background:#edf2e8}.today{background:#f5f8ef}meter{display:block;width:5rem;margin-left:auto;accent-color:#357155}.sr{position:absolute;clip-path:inset(50%);width:1px;height:1px;overflow:hidden}li{padding:.22rem 0}
+.dashboard-head{margin-bottom:1.2rem}.dashboard-filters{display:grid;grid-template-columns:minmax(0,2fr) minmax(0,1fr) auto;grid-template-areas:"profile-label units-label ." "profile units refresh";gap:.25rem .65rem;align-items:end}.dashboard-filters label{font-size:.83rem;color:var(--muted)}.dashboard-filters label[for=profile]{grid-area:profile-label}.dashboard-filters label[for=unit]{grid-area:units-label}.dashboard-filters select{width:100%;min-width:0}.dashboard-filters #profile{grid-area:profile}.dashboard-filters #unit{grid-area:units}.dashboard-filters #refresh{grid-area:refresh}.dashboard-head [role=status]{color:var(--muted);margin:.5rem 0 0}.section-title{display:flex;align-items:baseline;justify-content:space-between;gap:.5rem;flex-wrap:wrap;margin:0 0 .6rem}.section-title h2,.section-title p{margin:0}#zone{color:var(--muted);font-size:.78rem;overflow-wrap:anywhere}
+.cards{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:.72rem;margin-bottom:1rem}.card{min-width:0}.card h3{font:700 .88rem system-ui,sans-serif;margin:.22rem 0 .45rem}.card strong{display:block;font:700 clamp(1.25rem,3.8vw,1.92rem)/1.05 Georgia,serif;letter-spacing:-.025em}.card strong.missing{color:var(--muted);font:650 1.1rem/1.1 system-ui,sans-serif;letter-spacing:0}.card p,.note,.history>p,.weights>p{font-size:.86rem;color:var(--muted);margin:.45rem 0}.card p:last-child{margin:0}.card .card-note{margin:.52rem 0 .22rem}.card .card-time{font-size:.78rem;color:var(--green-dark)}.tag{display:inline-flex;align-items:center;padding:.15rem .5rem;font-weight:700;font-size:.7rem;border-radius:99px;background:#e5eee4;color:#365d48}.card:nth-child(2) .tag{background:#f5eadd;color:#765334}.card:nth-child(3) .tag{background:#eae9f4;color:#514b70}.card:nth-child(4) .tag{background:#e5edf3;color:#315772}
+.history,.weights{margin-bottom:.85rem}.history table{width:100%;border-collapse:collapse;table-layout:fixed}.history th,.history td{padding:.58rem .25rem;border-bottom:1px solid var(--line);text-align:right;font-variant-numeric:tabular-nums}.history th:first-child,.history td:first-child{text-align:left;width:22%}.history th:nth-child(2){width:25%}.history th:last-child{width:23%}.history tbody th{font-weight:650}.history thead th{font-size:.78rem;color:var(--muted);font-weight:700}.history tbody td{font-size:.87rem;overflow-wrap:anywhere}.history .today{background:#edf3e9}.history .today th{padding-left:.42rem}.history meter{display:block;width:min(4rem,100%);height:.46rem;margin:.06rem 0 0 auto;accent-color:#548569}.note{margin-top:.8rem!important}.weights ul{padding:0;margin:.65rem 0 0;list-style:none}.weights li{padding:.45rem 0;border-top:1px solid var(--line);display:flex;justify-content:space-between;gap:.65rem;flex-wrap:wrap}.weights li span{color:var(--muted);font-size:.86rem}.sr{position:absolute;clip-path:inset(50%);width:1px;height:1px;overflow:hidden}
+@media(max-width:780px){.cards{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:520px){.dashboard-filters{grid-template-columns:minmax(0,1fr) auto;grid-template-areas:"profile-label profile-label" "profile profile" "units-label ." "units refresh"}.cards{gap:.55rem}.card h3{font-size:.84rem}.card .card-time{font-size:.74rem}.history th,.history td{padding:.5rem .12rem}.history th:first-child{width:21%}.history td:last-child{font-size:.8rem}}
 `;
 const script=`
 const $=x=>document.getElementById(x),select=$("profile");
-let generation=0;
+let generation=0,reportData;
+const unit=$("unit");
+try{if(localStorage.getItem("mina.dashboard.units")==="metric")unit.value="metric";}catch{}
+unit.addEventListener("change",()=>{try{localStorage.setItem("mina.dashboard.units",unit.value);}catch{}if(reportData)draw(reportData);});
 const get=async p=>{const r=await fetch(p,{cache:"no-store"});if(r.status===401){location.assign("/sign-in#dashboard");throw Error("Please sign in.");}const b=await r.json();if(!r.ok)throw Error(b.error||"Couldn’t load the dashboard.");return b;};
 function el(tag,text){const n=document.createElement(tag);if(text!=null)n.textContent=text;return n;}
 const number=new Intl.NumberFormat(undefined,{maximumFractionDigits:1});
 const mins=n=>n>59?Math.floor(n/60)+" h "+(n%60)+" min":n+" min";
-const ml=n=>number.format(n)+" mL";
+const fluid=n=>{
+  if(unit.value==="metric")return number.format(n)+" mL";
+  const value=n/29.5735295625;
+  return (value>0&&value<0.01?"<0.01":new Intl.NumberFormat(undefined,{maximumFractionDigits:2}).format(value))+" fl oz";
+};
+const weightText=w=>{
+  if(unit.value==="metric"){
+    const kg=w.unit==="kg"?w.value:w.unit==="lb"?w.value*.45359237:w.value*.028349523125;
+    return new Intl.NumberFormat(undefined,{maximumFractionDigits:2}).format(kg)+" kg";
+  }
+  const lb=w.unit==="lb"?w.value:w.unit==="oz"?w.value/16:w.value/.45359237;
+  return new Intl.NumberFormat(undefined,{maximumFractionDigits:2}).format(lb)+" lb";
+};
 function draw(b){
   const [t]=b.days.slice(-1),time=new Intl.DateTimeFormat(undefined,{timeZone:b.timezone,dateStyle:"medium",timeStyle:"short"});
-  const date=new Intl.DateTimeFormat(undefined,{timeZone:"UTC",weekday:"short",month:"short",day:"numeric"});
-  const stamp=(s,label)=>s?label+time.format(new Date(s)):"No entry recorded yet";
-  $("zone").textContent="Dates and times use "+b.timezone+".";
+  const clock=new Intl.DateTimeFormat(undefined,{timeZone:b.timezone,hour:"numeric",minute:"2-digit"});
+  const date=new Intl.DateTimeFormat(undefined,{timeZone:"UTC",month:"short",day:"numeric"});
+  const localDay=new Intl.DateTimeFormat("en-CA",{timeZone:b.timezone,year:"numeric",month:"2-digit",day:"2-digit"});
+  const stamp=s=>s?"Last: "+(localDay.format(new Date(s)).replaceAll("/","-")===t.date?clock.format(new Date(s)):time.format(new Date(s))):"";
+  $("zone").textContent=b.timezone.replaceAll("_"," ");
   const weight=b.lastWeight;
+  const tags=(...v)=>v.filter(Boolean).join(" · ");
   const cards=[
-    ["Milk drank today",t.measured+t.estimated?ml(t.consumedMl):"Not logged",t.feeds?t.feeds+" feedings · "+t.estimated+" estimated · "+t.unknown+" unknown"+(t.offeredCount?" · "+ml(t.offeredMl)+" offered where recorded":"")+" · "+stamp(b.lastFeeding,"Last: "):stamp(b.lastFeeding,"Last: ")],
-    ["Diapers today",t.diapers?String(t.diapers):"Not logged",t.diapers?t.wet+" wet · "+t.soiled+" soiled · "+stamp(b.lastDiaper,"Last: "):stamp(b.lastDiaper,"Last: ")],
-    ["Sleep logged today",t.sleepMinutes||t.completedSleep?mins(t.sleepMinutes):"Not logged",t.unendedSleep?t.unendedSleep+" started today without a usable end time":"Completed sessions only"],
-    ["Last weight",weight?number.format(weight.value)+" "+weight.unit:"Not logged",weight?time.format(new Date(weight.at)):"No weight entry recorded yet"]
+    ["Feeding","Milk drank today",t.measured+t.estimated?fluid(t.consumedMl):null,tags(t.feeds?t.feeds+" "+(t.feeds===1?"feeding":"feedings"):"",t.estimated?t.estimated+" estimated":"",t.unknown?t.unknown+" unknown":""),stamp(b.lastFeeding)],
+    ["Diapers","Diaper changes",t.diapers?String(t.diapers):null,t.diapers?t.wet+" wet · "+t.soiled+" soiled":"",stamp(b.lastDiaper)],
+    ["Sleep","Completed sleep",t.sleepMinutes||t.completedSleep?mins(t.sleepMinutes):null,t.unendedSleep?t.unendedSleep+" without an end time":"",null],
+    ["Weight","Last weight",weight?weightText(weight):null,"",weight?time.format(new Date(weight.at)):null]
   ];
-  $("cards").replaceChildren(...cards.map(([label,value,note])=>{const x=el("section");x.className="card";x.append(el("h2",label),el("strong",value),el("p",note));return x;}));
+  $("cards").replaceChildren(...cards.map(([group,label,value,note,when])=>{
+    const x=el("section");x.className="card panel";const badge=el("span",group);badge.className="tag";
+    const amount=el("strong",value??"Not logged");if(value==null)amount.className="missing";
+    x.append(badge,el("h3",label),amount);if(note){const p=el("p",note);p.className="card-note";x.append(p);}if(when){const p=el("p",when);p.className="card-time";x.append(p);}return x;
+  }));
   const high=Math.max(1,...b.days.map(d=>d.consumedMl));
   $("days").replaceChildren(...b.days.map(d=>{
     const row=el("tr");if(d===t)row.className="today";
     const name=el("th",d===t?"Today":date.format(new Date(d.date+"T00:00:00Z")));name.scope="row";
-    const milk=el("td",d.measured+d.estimated?ml(d.consumedMl):"—");
+    const milk=el("td",d.measured+d.estimated?fluid(d.consumedMl):"—");
     if(d.measured+d.estimated){const meter=el("meter");meter.min=0;meter.max=high;meter.value=d.consumedMl;meter.setAttribute("aria-hidden","true");milk.append(meter);}
     row.append(name,milk,el("td",d.diapers?d.wet:"—"),el("td",d.diapers?d.soiled:"—"),el("td",d.sleepMinutes||d.completedSleep?mins(d.sleepMinutes):"—"));return row;
   }));
-  $("weights").replaceChildren(...(b.weights.length?b.weights.map(w=>el("li",number.format(w.value)+" "+w.unit+" · "+time.format(new Date(w.at)))):[el("li","No weight entries in this period.")]));
+  $("weights").replaceChildren(...(b.weights.length?b.weights.map(w=>el("li",weightText(w)+" · "+time.format(new Date(w.at)))):[el("li","No weight entries in this period.")]));
   $("report").hidden=false;
 }
 async function refresh(){
-  const own=++generation,id=select.value;if(!id)return;
+  const own=++generation,id=select.value;if(!id)return;reportData=null;
   $("report").hidden=true;$("status").textContent="Loading…";
-  try{const b=await get("/dashboard/data?profile="+encodeURIComponent(id));if(own!==generation)return;draw(b);$("status").textContent="";}
+  try{const b=await get("/dashboard/data?profile="+encodeURIComponent(id));if(own!==generation)return;reportData=b;draw(b);$("status").textContent="";}
   catch(e){if(own===generation)$("status").textContent=e.message;}
 }
 select.addEventListener("change",refresh);$("refresh").addEventListener("click",refresh);

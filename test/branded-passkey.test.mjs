@@ -89,7 +89,7 @@ test("Branded browser onboarding keeps the same passkey at the original issuer",
     assert.equal(await page.locator("#invite input[name=accountId]").inputValue(),"synthetic-caregiver");
     assert.equal(new URL(page.url()).hash,"");
     await page.goto(branded+"/log");
-    await page.getByRole("heading",{name:"Private care log"}).waitFor({timeout:3500});
+    await page.getByRole("heading",{name:"Care log",exact:true}).waitFor({timeout:3500});
     await page.getByText("MCP access is currently enabled.",{exact:false}).waitFor({timeout:3500});
     await page.getByLabel("I understand this turns off MCP access to this profile.",{exact:false}).check();
     await page.getByRole("button",{name:"Make this profile web-only"}).click();
@@ -101,16 +101,46 @@ test("Branded browser onboarding keeps the same passkey at the original issuer",
     await page.getByRole("button",{name:"Attach photo"}).click();
     await page.getByText("Photo attached.",{exact:true}).waitFor({timeout:3500});
     await page.waitForFunction(()=>document.querySelector("img.entry-photo")?.naturalWidth>0);
+    await page.getByLabel("Drank (mL, optional)",{exact:true}).fill("90");
+    await page.getByRole("button",{name:"Save event"}).click();
+    await page.getByText("Feeding: 90 mL drank",{exact:true}).waitFor({timeout:3500});
+    await page.locator("#kind").selectOption("weight",{timeout:3500});
+    await page.locator("#weight input[name=value]").fill("3.2",{timeout:3500});
+    await page.locator("#weight select[name=unit]").selectOption("kg",{timeout:3500});
+    await page.getByRole("button",{name:"Save event"}).click();
+    await page.getByText("Weight: 3.2 kg",{exact:true}).waitFor({timeout:3500});
+    assert.equal(await page.locator('nav [aria-current="page"]').textContent(),"Care log");
+    if(process.env.MINA_DASHBOARD_SCREENSHOT){
+      await page.setViewportSize({width:390,height:844});
+      await page.evaluate(()=>window.scrollTo(0,0));
+      await page.screenshot({path:process.env.MINA_DASHBOARD_SCREENSHOT+"-log-mobile.png"});
+    }
     await page.getByRole("link",{name:"Dashboard"}).click();
-    await page.getByRole("heading",{name:"Today at a glance"}).waitFor({timeout:3500});
+    await page.getByRole("heading",{name:"Care dashboard"}).waitFor({timeout:3500});
     await page.getByRole("heading",{name:"Milk drank today"}).waitFor({timeout:3500});
-    assert.match(await page.locator(".card").first().textContent(),/0 mL.*1 feedings/);
+    assert.match(await page.locator(".card").first().textContent(),/3.04 fl oz.*2 feedings/);
     assert.match(await page.locator("#zone").textContent(),/America\//);
+    assert.match(await page.locator(".card").last().textContent(),/7.05 lb/);
+    await page.getByLabel("Units").selectOption("metric");
+    assert.match(await page.locator(".card").first().textContent(),/90 mL/);
+    assert.match(await page.locator(".card").last().textContent(),/3.2 kg/);
+    await page.getByLabel("Units").selectOption("us");
+    assert.equal(await page.locator('nav [aria-current="page"]').textContent(),"Dashboard");
+    if(process.env.MINA_DASHBOARD_SCREENSHOT){
+      await page.setViewportSize({width:1280,height:1000});
+      await page.screenshot({path:process.env.MINA_DASHBOARD_SCREENSHOT+"-desktop.png",fullPage:false});
+    }
     await page.setViewportSize({width:390,height:844});
+    if(process.env.MINA_DASHBOARD_SCREENSHOT)await page.screenshot({path:process.env.MINA_DASHBOARD_SCREENSHOT+"-mobile.png",fullPage:false});
     assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth));
     await db.prepare("UPDATE child SET archived_at=? WHERE label=?").bind(new Date().toISOString(),"Synthetic branded profile").run();
     await page.goto(branded+"/manage#archived-profiles");
     await page.getByRole("heading",{name:"Archived profiles"}).waitFor({timeout:3500});
+    assert.equal(await page.locator('nav [aria-current="page"]').textContent(),"Manage");
+    if(process.env.MINA_DASHBOARD_SCREENSHOT){
+      await page.evaluate(()=>window.scrollTo(0,0));
+      await page.screenshot({path:process.env.MINA_DASHBOARD_SCREENSHOT+"-manage-mobile.png"});
+    }
     await page.getByLabel("Restore access to this profile").check();
     await page.getByRole("button",{name:"Restore profile"}).click();
     await page.getByText("Profile restored",{exact:true}).waitFor({timeout:3500});

@@ -1,20 +1,20 @@
 import {tracker,Failure} from "./store.ts";
+import {heading,navigation,styleRoute} from "./shell.ts";
 import {carePhoto} from "./care-photos.ts";
 
 const privateHeaders={"Cache-Control":"private, no-store","X-Content-Type-Options":"nosniff","Referrer-Policy":"no-referrer"};
 const json=(body:unknown,status=200)=>Response.json(body,{status,headers:privateHeaders});
 const csp="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'";
 const html='<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">'+
-'<title>Wilhelmina · Private care log</title><link rel="stylesheet" href="/log/style.css"><script src="/log/app.js" defer></script>'+
-'<body><header><a href="/">Wilhelmina</a><nav><a href="/dashboard">Dashboard</a><a href="/manage">Manage caregivers</a><button type="button" id="signout">Sign out</button></nav></header>'+
-'<main><h1>Private care log</h1><p>For you and the caregivers you choose. MCP clients can’t open private profiles unless the owner gives a specific connection read access. Use fake entries until recovery and backups have been checked.</p>'+
+ '<title>Wilhelmina · Care log</title><link rel="stylesheet" href="'+styleRoute+'"><link rel="stylesheet" href="/log/style.css"><script src="/log/app.js" defer></script>'+
+'<body>'+navigation("log")+'<main class="care-main">'+heading("Care log","DAILY CARE","Log a feeding, diaper, nap, or weight in one place.")+
 '<section aria-labelledby="select-heading"><h2 id="select-heading">Choose a profile</h2><select id="profile" aria-label="Care profile"></select>'+
 '<p id="mode"></p><form id="protect" hidden><label><input id="protect-ok" type="checkbox" required> I understand this turns off MCP access to this profile. Existing copies in other apps won’t be removed.</label><button>Make this profile web-only</button></form>'+
-'<details><summary>Create a separate web-only profile</summary><form id="new-profile"><label>Profile label <input name="label" required maxlength="60"></label><label>Time zone <input name="timezone" required maxlength="80" value="America/Los_Angeles"></label><button>Create private profile</button></form></details>'+
+'<p class="help">Use test entries until recovery and backups have been checked.</p><details><summary>Create a separate web-only profile</summary><form id="new-profile"><label>Profile label <input name="label" required maxlength="60"></label><label>Time zone <input name="timezone" required maxlength="80" value="America/Los_Angeles"></label><button>Create private profile</button></form></details>'+
 '<details id="mcp" hidden><summary>MCP read access</summary><p>Allow one of your connected apps to read feeding, diaper, sleep and weight records. It can keep copies of what it reads even if you turn access off. This does not grant access to other caregivers or let the app log changes.</p><form id="mcp-access"><label>Connected app <select id="mcp-connection" required></select></label><p id="mcp-state"></p><label id="mcp-confirm" hidden><input id="mcp-confirm-ok" type="checkbox"> I want this app to read this profile’s records.</label><button id="mcp-save">Allow read access</button></form></details>'+
 '<p id="status" role="status"></p></section>'+
 '<section id="entry" hidden aria-labelledby="entry-heading"><h2 id="entry-heading">Log an event</h2><form id="record">'+
-'<label>Event <select id="kind" name="kind"><option value="feeding">Feeding</option><option value="diaper">Diaper</option><option value="sleep">Sleep</option><option value="weight">Weight</option></select></label>'+
+'<label>Event <select id="kind" name="kind" aria-label="Event"><option value="feeding">Feeding</option><option value="diaper">Diaper</option><option value="sleep">Sleep</option><option value="weight">Weight</option></select></label>'+
 '<label>When (optional, uses this device’s time zone) <input name="occurredAt" type="datetime-local"></label><p class="help">Leave blank for now.</p>'+
 '<fieldset id="feeding"><legend>Feeding amounts</legend><label>Offered (mL, optional) <input name="offeredMl" type="number" inputmode="decimal" min="0.1" step="any" max="10000"></label>'+
 '<label>Drank (mL, optional) <input name="consumedMl" type="number" inputmode="decimal" min="0" step="any" max="10000"></label>'+
@@ -23,18 +23,14 @@ const html='<!doctype html><html lang="en"><meta charset="utf-8"><meta name="vie
 '<fieldset id="sleep" hidden disabled><legend>Sleep</legend><label>Ended at (optional, device’s time zone) <input name="endedAt" type="datetime-local"></label></fieldset>'+
 '<fieldset id="weight" hidden disabled><legend>Weight</legend><label>Value <input name="value" type="number" inputmode="decimal" min="0.01" step="any" max="500" required></label><label>Unit <select name="unit"><option>lb</option><option>oz</option><option>kg</option></select></label></fieldset>'+
 '<button>Save event</button></form><p id="entry-status" role="status"></p></section>'+
-'<section id="timeline" hidden aria-labelledby="timeline-heading"><h2 id="timeline-heading">Recent entries</h2><p id="timezone"></p><p id="photo-status" role="status"></p><ol id="events"></ol><button type="button" id="more" hidden>Show older entries</button></section>'+
+'<section id="timeline" hidden aria-labelledby="timeline-heading"><h2 id="timeline-heading">Recent entries</h2><p id="timezone"></p><p id="photo-status" role="status"></p><ol id="events"></ol><button type="button" id="more" hidden>Show older entries</button></section><p class="care-footer"><button type="button" id="signout">Sign out</button></p>'+
 '</main></body>';
 
 const style=`
-*{box-sizing:border-box} [hidden]{display:none!important} body{margin:0;background:#fbf8f2;color:#26342d;font:16px/1.5 system-ui,sans-serif}
-header,main{max-width:43rem;margin:auto;padding:1rem} header{display:flex;justify-content:space-between;gap:.75rem;align-items:center;flex-wrap:wrap} nav{display:flex;gap:.75rem;align-items:center;flex-wrap:wrap}
-a{color:#236044} h1,h2{font-family:Georgia,serif;line-height:1.15;margin:.3em 0} h1{font-size:clamp(2.2rem,7vw,3.5rem)}
-section{margin:1rem 0;padding:1rem;background:#fffefa;border:1px solid #d8dfd3;border-radius:12px}
+ .care-main>section{margin:.85rem 0;padding:clamp(.85rem,2.6vw,1.3rem);background:var(--surface);border:1px solid var(--line);border-radius:var(--radius)}
 form{display:grid;gap:.65rem} label{display:grid;gap:.25rem;font-weight:600} label:has(input[type=checkbox]){display:flex;align-items:flex-start;gap:.6rem}
 fieldset{display:grid;gap:.65rem;border:1px solid #d8dfd3;border-radius:8px;margin:0;padding:.75rem;min-width:0}
-input,select,button{font:inherit;border-radius:6px;border:1px solid #788a7d;padding:.55rem .7rem;background:#fff;color:#26342d;max-width:100%}
-button{background:#256247;color:white;border:0;min-height:44px;cursor:pointer;justify-self:start}button:disabled{opacity:.6}
+form button{justify-self:start}.care-footer{margin-top:1.4rem}.care-footer button{background:transparent;color:var(--green-dark);border-color:var(--line)}
 input[type=checkbox]{margin-top:.32rem;width:1.15rem;height:1.15rem;flex-shrink:0}
 summary{cursor:pointer;color:#236044;font-weight:650} details{margin-top:1rem} details form{margin-top:.65rem}
 .entry-photo{display:block;max-width:min(100%,18rem);height:auto;margin:.5rem 0;border-radius:8px}.photo-controls{display:grid;gap:.4rem;margin:.5rem 0}
@@ -251,7 +247,7 @@ export async function careLog(request:Request,db:D1Database,getActor:()=>Promise
       LEFT JOIN care_entry_photo p ON p.event_id=e.id WHERE e.id=? AND c.archived_at IS NULL AND m.actor_id=?`).bind(eventId,actor).first();
     if(!row)return json({error:"Care entry unavailable"},404);
     if(info)return json({hasPhoto:!!row.hasPhoto,canRemovePhoto:!!row.canRemovePhoto});
-    return new Response('<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Wilhelmina · Care photo</title><link rel="stylesheet" href="/log/style.css"><script src="/log/attach.js" defer></script><main><h1>Care entry photo</h1><p>Optional. This photo will be stored in Mina and is visible to signed-in caregivers on this profile. It is not sent to your MCP app.</p><div id="attach-photo" data-event-id="'+eventId+'"></div><p id="photo-status" role="status"></p><p><a href="/log">Back to the care log</a></p></main>',{headers:{...privateHeaders,"Content-Type":"text/html;charset=utf-8","Content-Security-Policy":csp}});
+    return new Response('<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Wilhelmina · Care photo</title><link rel="stylesheet" href="'+styleRoute+'"><link rel="stylesheet" href="/log/style.css"><script src="/log/attach.js" defer></script>'+navigation("log")+'<main class="care-main">'+heading("Care entry photo","DAILY CARE","Optional attachment") +'<section><p>Optional. This photo will be stored in Mina and is visible to signed-in caregivers on this profile. It is not sent to your MCP app.</p><div id="attach-photo" data-event-id="'+eventId+'"></div><p id="photo-status" role="status"></p><p><a href="/log">Back to the care log</a></p></section></main>',{headers:{...privateHeaders,"Content-Type":"text/html;charset=utf-8","Content-Security-Policy":csp}});
   }
   const photo=path.match(/^\/log\/photo\/([a-f0-9-]{36})$/i);
   if(photo&&["GET","POST","DELETE"].includes(request.method)){
