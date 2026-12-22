@@ -85,6 +85,11 @@ test("Branded browser onboarding keeps the same passkey at the original issuer",
       await target.locator("#manage-actions").getByRole("button",{name,exact:true}).click();
     }
     assert.equal(await page.locator("[data-manage-panel]:visible").count(),0);
+    assert.equal(await page.getByRole("navigation",{name:"Main"}).getByRole("link").count(),2);
+    await page.locator("#account-menu summary").focus();await page.keyboard.press("Enter");
+    assert.ok(await page.getByRole("navigation",{name:"Account"}).getByRole("link",{name:"Manage"}).isVisible());
+    if(process.env.MINA_DASHBOARD_SCREENSHOT)await page.screenshot({path:process.env.MINA_DASHBOARD_SCREENSHOT+"-avatar-desktop.png"});
+    await page.keyboard.press("Escape");assert.equal(await page.locator("#account-menu").getAttribute("open"),null);
     if(process.env.MINA_DASHBOARD_SCREENSHOT){
       await page.locator("#manage-actions summary").click();
       await page.screenshot({path:process.env.MINA_DASHBOARD_SCREENSHOT+"-actions-open.png"});
@@ -101,6 +106,7 @@ test("Branded browser onboarding keeps the same passkey at the original issuer",
     await page.getByRole("button",{name:"Copy profile ID for Synthetic branded profile"}).click();
     assert.equal(await page.evaluate(()=>window.__testCopied),expectedProfile);
     assert.equal(await page.locator(".role-badge").textContent(),"Owner");
+    if(process.env.MINA_DASHBOARD_SCREENSHOT)await page.screenshot({path:process.env.MINA_DASHBOARD_SCREENSHOT+"-manage-desktop.png"});
     await action("Invite caregiver");
     assert.equal(await page.locator('#invite select[name=childId]').inputValue(),"");
     await page.locator('#invite select[name=childId]').selectOption({label:"Synthetic branded profile"});
@@ -227,10 +233,14 @@ test("Branded browser onboarding keeps the same passkey at the original issuer",
     await db.prepare("UPDATE child SET archived_at=? WHERE label=?").bind(new Date().toISOString(),"Synthetic branded profile").run();
     await page.goto(branded+"/manage#archived-profiles");
     await page.getByRole("heading",{name:"Archived profiles"}).waitFor({timeout:3500});
-    assert.equal(await page.locator('nav [aria-current="page"]').textContent(),"Manage");
+    assert.equal((await page.locator('nav [aria-current="page"]').textContent()).trim(),"Manage");
+    assert.equal(await page.getByRole("navigation",{name:"Main"}).getByRole("link").count(),2);
     if(process.env.MINA_DASHBOARD_SCREENSHOT){
       await page.evaluate(()=>window.scrollTo(0,0));
       await page.screenshot({path:process.env.MINA_DASHBOARD_SCREENSHOT+"-manage-mobile.png"});
+      await page.locator("#account-menu summary").click();
+      await page.screenshot({path:process.env.MINA_DASHBOARD_SCREENSHOT+"-avatar-mobile.png"});
+      await page.keyboard.press("Escape");
       await page.locator("#manage-actions summary").click();
       await page.screenshot({path:process.env.MINA_DASHBOARD_SCREENSHOT+"-actions-mobile.png"});
       await page.keyboard.press("Escape");
@@ -246,24 +256,24 @@ test("Branded browser onboarding keeps the same passkey at the original issuer",
     await page.goto(branded+"/log");
     await page.getByText("Feeding: 0 fl oz drank; 3.04 fl oz offered",{exact:true}).waitFor({timeout:3500});
     assert.equal(await page.getByRole("button",{name:"Sign out"}).count(),0);
-    await page.goto(branded+"/manage");
-    await action("Sign out");
+    await page.locator("#account-menu summary").click();
+    await page.getByRole("button",{name:"Sign out"}).click();
     await page.waitForURL(branded+"/sign-in",{timeout:4000});
     await page.goto(branded+"/log");
     await page.waitForURL(branded+"/sign-in#log",{timeout:4000});
     await page.getByRole("button",{name:"Sign in with a passkey"}).click();
     await page.waitForURL(branded+"/log",{timeout:5000});
     assert.equal(await page.getByRole("button",{name:"Sign out"}).count(),0);
-    await page.goto(branded+"/manage");
-    await action("Sign out");
+    await page.locator("#account-menu summary").click();
+    await page.getByRole("button",{name:"Sign out"}).click();
     await page.waitForURL(branded+"/sign-in",{timeout:4000});
     await page.getByRole("button",{name:"Sign in with a passkey"}).click();
     await page.waitForURL(branded+"/dashboard",{timeout:5000});
     await page.getByRole("heading",{name:"Care dashboard",exact:true}).waitFor({timeout:3500});
     await page.goto(branded+"/log");
     assert.equal(await page.getByRole("button",{name:"Sign out"}).count(),0);
-    await page.goto(branded+"/manage");
-    await action("Sign out");
+    await page.locator("#account-menu summary").click();
+    await page.getByRole("button",{name:"Sign out"}).click();
     await page.waitForURL(branded+"/sign-in",{timeout:4000});
 
     await page.goto(branded+"/manage#inviteProfile="+expectedProfile+"&inviteAccount=synthetic-caregiver");
@@ -279,12 +289,12 @@ test("Branded browser onboarding keeps the same passkey at the original issuer",
     await page.goto(branded+"/manage");
     assert.equal(await page.getByRole("heading",{name:"Email an account invitation"}).count(),0);
     assert.equal(await page.getByRole("button",{name:"Create private account link"}).count(),0);
-    await action("Invite someone to Mina");
+    await page.locator('[data-manage-shortcut="enrollment"]').click();
     assert.equal(await page.getByRole("button",{name:"Create private account link"}).count(),1);
     const postFromBrowser=(path,data)=>page.evaluate(async ({path,data})=>
       (await fetch(path,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(data)})).status,{path,data});
     assert.equal(await postFromBrowser("/manage/passkeys/register-options",{}),403);
-    await action("Backup passkey");
+    await page.locator('[data-manage-shortcut="backup"]').click();
     await page.getByRole("button",{name:"Confirm current passkey"}).click();
     await page.getByText("Confirmed. Now choose your spare device or security key.",{exact:true}).waitFor({timeout:5500}).catch(async e=>{throw Error(await page.locator("#backup-status").textContent()||e.message);});
     await cdp.send("WebAuthn.removeVirtualAuthenticator",{authenticatorId:original});
