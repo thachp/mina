@@ -45,7 +45,7 @@ test("Printable pediatrician report uses browser session, exact profile membersh
     const get=(path,user)=>mf.dispatchFetch(branded+path,{redirect:"manual",headers:user?{cookie:user.cookie}:{}});
     const path="/dashboard/data?report=1&profile="+id+"&from=2020-11-01&to=2020-11-02";
     assert.equal((await get(path)).status,401);
-    const signedOut=await get("/reports");assert.equal(signedOut.status,302);assert.equal(signedOut.headers.get("Location"),"/sign-in#reports");
+    const signedOut=await get("/reports");assert.equal(signedOut.status,302);assert.equal(signedOut.headers.get("Location"),"/sign-in?next=reports");
     assert.equal((await get(path,outsider)).status,404);
     assert.equal((await get(path.replace(id,archivedId),owner)).status,404);
     assert.equal((await get(path.replace(id,privateId),owner)).status,200);
@@ -106,6 +106,20 @@ test("Printable pediatrician report uses browser session, exact profile membersh
       assert.equal(await page.locator("#report").isVisible(),false);
       assert.equal(await page.getByRole("button",{name:"Print / Save PDF"}).isDisabled(),true);
       assert.equal(await page.locator("#email").isVisible(),false);
+      const draft=new URL(branded+"/reports");draft.hash=new URLSearchParams({shareProfile:id,shareFrom:"2020-11-01",shareTo:"2020-11-02",shareEmail:"doctor@example.test"}).toString();
+      await page.goto(draft.href);
+      await page.getByRole("heading",{name:"Synthetic report · Care report"}).waitFor();
+      await page.getByRole("button",{name:"Send secure link"}).waitFor();
+      assert.equal(await page.getByLabel("Pediatrician email").inputValue(),"doctor@example.test");
+      assert.equal(await page.locator("#share-form input[name=confirmed]").isChecked(),false);
+      assert.equal(new URL(page.url()).hash,"");
+      assert.equal((await db.prepare("SELECT count(*) AS n FROM report_share").first()).n,0);
+      draft.hash=new URLSearchParams({shareProfile:archivedId,shareFrom:"2020-11-01",shareTo:"2020-11-02",shareEmail:"doctor@example.test"}).toString();
+      await page.goto(draft.href);
+      await page.getByText("Report review unavailable for this account or link.",{exact:true}).waitFor();
+      assert.equal(await page.locator("#report").isVisible(),false);
+      assert.equal(await page.locator("#secure-share").isVisible(),false);
+
     }
   }finally{await browser?.close();await mf.dispose();}
 });

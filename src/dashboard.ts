@@ -145,6 +145,26 @@ export function reportWindow(timezone:string,now:number,start:unknown,end:unknow
   const keys=Array.from({length:count+1},(_,i)=>new Date(startDay+i*dayMs).toISOString().slice(0,10));
   return {keys,bounds:keys.map(k=>boundary(fmt,k)),throughToday:to===today};
 }
+export const shareCareReportInput=z.object({
+  childId:z.uuid().describe("Exact active MCP-enabled profile ID from list_children."),
+  email:z.string().trim().max(254).email().refine(x=>/^[a-z0-9_+.-]+@[a-z0-9.-]+\.[a-z]{2,}$/i.test(x)).describe("Exact recipient email verified by the caregiver; never guess."),
+  from:reportDate.optional().describe("Inclusive local start date YYYY-MM-DD. Omit both dates for the last 7 local calendar days."),
+  to:reportDate.optional().describe("Inclusive local end date YYYY-MM-DD, at most today. Omit both for the default."),
+  includeNotes:z.boolean().optional().describe("Include private observations only if explicitly requested; default false."),
+}).strict().refine(q=>(q.from===undefined)===(q.to===undefined),"Provide both dates or neither.");
+export async function prepareCareReportShare(db:D1Database,actor:string,web:string,input:unknown,now=Date.now()){
+  const q=shareCareReportInput.parse(input);
+  // The review link is only offered for active MCP-enabled profiles. Existing
+  // web-only, read-only grants never gain a report-sharing permission via MCP.
+  const profile=await db.prepare("SELECT c.timezone FROM child c JOIN membership m ON m.child_id=c.id WHERE c.id=? AND m.actor_id=? AND c.archived_at IS NULL AND c.web_only=0").bind(q.childId,actor).first<{timezone:string}>();
+  if(!profile)throw new Failure(403,"Report sharing is unavailable for this account or profile.");
+  const to=q.to??dayKey(dayFmt(profile.timezone),now);
+  const from=q.from??new Date(Date.parse(to+"T00:00:00Z")-6*dayMs).toISOString().slice(0,10);
+  reportWindow(profile.timezone,now,from,to);
+  const link=new URL("/reports",web);
+  link.hash=new URLSearchParams({shareProfile:q.childId,shareFrom:from,shareTo:to,shareEmail:q.email,...(q.includeNotes===true?{shareNotes:"1"}:{})}).toString();
+  return {reviewUrl:link.href,from,to,timezone:profile.timezone,recipient:q.email,includeNotes:q.includeNotes===true,status:"Review required. No report link or email has been sent."};
+}
 export async function pediatricianReport(db:D1Database,actor:string,childId:string,from:unknown,to:unknown,now=Date.now(),includeNotes=false){
   const member=" FROM child c JOIN membership m ON m.child_id=c.id WHERE c.archived_at IS NULL AND m.actor_id=?";
   const permission=db.prepare("SELECT c.label,c.timezone"+member+" AND c.id=?").bind(actor,childId);
@@ -259,7 +279,7 @@ export async function dashboard(request:Request,db:D1Database,getActor:()=>Promi
   if(path==="/dashboard.css")return new Response(isReport?reportCss:css,{headers:{...headers,"Content-Type":"text/css; charset=utf-8"}});
   if(path==="/dashboard.js")return new Response(isReport?reportJs:script,{headers:{...headers,"Content-Type":"text/javascript; charset=utf-8"}});
   const actor=await getActor();
-  if(!actor)return path==="/dashboard"||path==="/reports"?new Response(null,{status:302,headers:{...headers,Location:isReport?"/sign-in#reports":"/sign-in#dashboard"}}):json({error:"Sign in first"},401);
+  if(!actor)return path==="/dashboard"||path==="/reports"?new Response(null,{status:302,headers:{...headers,Location:isReport?"/sign-in?next=reports":"/sign-in#dashboard"}}):json({error:"Sign in first"},401);
   if(path==="/dashboard"||path==="/reports")return new Response(isReport?reportPage:page,{headers:{...headers,"Content-Type":"text/html; charset=utf-8","Content-Security-Policy":"default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'"}});
   const member=" FROM child c JOIN membership m ON m.child_id=c.id WHERE c.archived_at IS NULL AND m.actor_id=?";
   if(path==="/dashboard/profiles"){

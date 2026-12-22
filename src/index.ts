@@ -15,7 +15,7 @@ import {D1Dialect} from "kysely-d1";
 import {ZodError} from "zod";
 import {tracker,eventInput,editInput,mcpEventInput,photoInput,queryInput,profileInput,archiveInput,Failure} from "./store.ts";
 import {footer,heading,navigation,shellStyle,styleRoute,navScriptRoute,navScript} from "./shell.ts";
-import {dashboard,careSummaryInput,getCareSummary} from "./dashboard.ts";
+import {dashboard,careSummaryInput,getCareSummary,shareCareReportInput,prepareCareReportShare} from "./dashboard.ts";
 import {careLog} from "./care-log.ts";
 import {sharedReportRoute} from "./report-shares.ts";
 
@@ -146,6 +146,7 @@ function handlerFor(env: Env,actor: string,connection: string,web:string){
       server.registerTool("attach_image",{description:"On explicit request, prepare a private browser upload link for one existing care entry. This tool never transfers or retrieves an image. The caregiver signs into Mina and chooses the optional photo there; do not claim a photo was saved until they confirm.",inputSchema:photoInput,annotations:{readOnlyHint:true,openWorldHint:false}},x=>toolResult(t.photoLink(x,web)));
       const privateProfiles=tracker(db,actor,"web");
       server.registerTool("create_profile",{description:"Only on explicit request, create a private browser-only profile under this caregiver account. Ask for a label and IANA time zone; do not guess. The app does not get access to the profile or its records. Do not retry automatically.",inputSchema:profileInput,annotations:{readOnlyHint:false,destructiveHint:false,idempotentHint:false,openWorldHint:false}},x=>toolResult(privateProfiles.create(x).then(({childId})=>({childId,visibility:"web-only",manageUrl:new URL("/manage",web).href}))));
+      server.registerTool("share_care_report",{description:"On an explicit request to share a child's pediatrician care report, prepare the authenticated browser review link. Identify the exact active MCP-enabled child with list_children. Ask for the recipient's email if unknown or ambiguous; never guess. Use both requested local dates or omit both for the most recent seven local calendar days including today; maximum 31 days. Include private observation notes only on explicit request. The link opens the fixed report preview and prefills the recipient; the caregiver must verify the date range and recipient, authorize sharing, and click Send secure link. No email is sent and no recipient access is granted by this tool. Do not claim the report was sent; provide the review link.",inputSchema:shareCareReportInput,annotations:{readOnlyHint:true,openWorldHint:false}},x=>toolResult(prepareCareReportShare(db,actor,web,x)));
       server.registerTool("invite_caregiver_by_email",{description:"Prepare an owner-only browser review for emailing a private caregiver invitation to the exact specified email address. No message is sent and no access is granted by this tool. The owner must review and click Send email invitation. Recipient must prove mailbox access while signed in.",inputSchema:profileEmailInput,annotations:{readOnlyHint:true,openWorldHint:false}},x=>toolResult(profileEmail(env,actor,web).prepare(x)));
       server.registerTool("archive_profile",{description:"Only after the owner explicitly confirms the exact profile, hide it from browser and MCP access without deleting its records. This cancels pending caregiver invitations and removes per-app MCP read permissions. Existing caregivers regain access upon restoration in Manage. Do not infer confirmation.",inputSchema:archiveInput,annotations:{readOnlyHint:false,destructiveHint:true,idempotentHint:true,openWorldHint:false}},x=>toolResult(t.archive(x).then(result=>({...result,restoreUrl:new URL("/manage#archived-profiles",web).href}))));
     }
@@ -240,10 +241,12 @@ document.querySelector("#delete-profile")?.addEventListener("change",()=>{
 });
 const requestedManage=location.pathname==="/sign-in"&&location.search==="?next=manage";
 const requestedInvite=location.pathname==="/sign-in"&&location.search==="?next=invite";
-const oauth_query=requestedManage||requestedInvite?"":location.search.slice(1);
+const requestedReports=location.pathname==="/sign-in"&&location.search==="?next=reports";
+const oauth_query=requestedManage||requestedInvite||requestedReports?"":location.search.slice(1);
 const signInReturn=(()=>{
   if(location.pathname!=="/sign-in"||oauth_query)return "/manage";
   if(location.hash==="#dashboard")return "/dashboard";
+  if(requestedReports)return "/reports"+location.hash;
   if(location.hash==="#reports")return "/reports";
   if(location.hash==="#log")return "/log";
   if(location.hash==="#archived-profiles")return "/manage"+location.hash;

@@ -49,7 +49,7 @@ function renderReport(r,unitMode){
 
 export const reportJs=carePreferencesJs+`
 const $=s=>document.getElementById(s),profile=$("profile"),units=$("units"),from=$("from"),to=$("to"),generate=$("generate"),paper=$("report"),print=$("print"),status=$("status");
-let profiles=[],generation=0,report=null;
+let profiles=[],profilesReady=false,generation=0,report=null,reviewDraft=null;
 units.value=prefs.units()==="metric"?"metric":"us";
 const get=async path=>{const r=await fetch(path,{cache:"no-store"});if(r.status===401){location.assign("/sign-in#reports");throw Error("Please sign in.");}const data=await r.json();if(!r.ok)throw Error(data.error||"Could not load the report.");return data;};
 const el=(tag,value)=>{const n=document.createElement(tag);if(value!==undefined)n.textContent=value;return n;};
@@ -63,15 +63,28 @@ function dates(){
   from.value=new Date(Date.parse(today+"T00:00:00Z")-6*86400000).toISOString().slice(0,10);
   invalidate();
 }
-profile.addEventListener("change",()=>{prefs.saveProfile(profile.value);dates();loadShares();status.textContent="";});
+function readShareDraft(){
+  const q=new URLSearchParams(location.hash.slice(1));if(!q.has("shareProfile")||!profilesReady)return false;
+  history.replaceState(null,"",location.pathname+location.search);
+  const child=q.get("shareProfile"),start=q.get("shareFrom"),end=q.get("shareTo"),email=q.get("shareEmail");
+  reviewDraft=null;invalidate();
+  if(!profiles.some(p=>p.id===child)||!/^[0-9]{4}-[0-9]{2}-[0-9]{2}$/.test(start||"")||!/^[0-9]{4}-[0-9]{2}-[0-9]{2}$/.test(end||"")||!email||email.length>254){
+    status.textContent="Report review unavailable for this account or link.";return true;
+  }
+  profile.value=child;prefs.saveProfile(child);dates();from.value=start;to.value=end;$("include-notes").checked=q.get("shareNotes")==="1";loadShares();
+  if(!$("filters").checkValidity()){status.textContent="Check the report dates.";return true;}
+  reviewDraft={child,email};$("filters").requestSubmit();return true;
+}
+profile.addEventListener("change",()=>{reviewDraft=null;prefs.saveProfile(profile.value);dates();loadShares();status.textContent="";});
 for(const input of [from,to,$("include-notes")])input.addEventListener("input",()=>{invalidate();status.textContent="Generate again to apply changes.";});
 units.addEventListener("change",()=>{prefs.saveUnits(units.value);$("share-form").elements.confirmed.checked=false;if(report)draw();});
 $("filters").addEventListener("submit",async e=>{
-  e.preventDefault();invalidate();const own=generation;
+  e.preventDefault();const draft=reviewDraft;reviewDraft=null;invalidate();const own=generation;
   if(!profile.value)return;generate.disabled=true;status.textContent="Generating report…";
   try{
     const q=new URLSearchParams({report:"1",profile:profile.value,from:from.value,to:to.value,notes:$("include-notes").checked?"1":"0"});
     const b=await get("/dashboard/data?"+q);if(own!==generation)return;report=b;draw();status.textContent="";
+    if(draft&&draft.child===profile.value){const form=$("share-form");form.elements.email.value=draft.email;form.elements.confirmed.checked=false;$("secure-share").open=true;$("share-status").textContent="Review and confirm to send.";}
   }catch(err){if(own===generation)status.textContent=err.message;}
   finally{generate.disabled=false;}
 });
@@ -93,11 +106,12 @@ $("share-form").addEventListener("submit",async e=>{
 });
 print.addEventListener("click",()=>{if(report)window.print();});
 get("/dashboard/profiles").then(b=>{
-  profiles=b.profiles;profile.replaceChildren(...profiles.map(p=>new Option(p.label,p.id)));
-  if(!profiles.length){profile.disabled=true;status.textContent="No active care profiles.";return;}
+  profiles=b.profiles;profilesReady=true;profile.replaceChildren(...profiles.map(p=>new Option(p.label,p.id)));
+  if(!profiles.length){profile.disabled=true;status.textContent="No active care profiles.";readShareDraft();return;}
   if(profiles.some(p=>p.id===prefs.profile()))profile.value=prefs.profile();
-  dates();loadShares();generate.disabled=false;status.textContent="Up to 31 days.";
+  dates();loadShares();generate.disabled=false;status.textContent="Up to 31 days.";readShareDraft();
 }).catch(e=>{status.textContent=e.message;});
+addEventListener("hashchange",readShareDraft);
 `;
 
 export const sharedReportPage='<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Wilhelmina · Private care report</title><link rel="stylesheet" href="'+styleRoute+'"><link rel="stylesheet" href="/dashboard.css?report=1"><script src="/shared-report/app.js" defer></script><body><main class="report-page"><div class="report-controls">'+heading("Private care report","","No account required.")+'<p id="status" role="status">Checking report link…</p><div class="report-actions"><button id="request" hidden>Send verification link</button><button id="view" hidden>View report</button><button id="print" type="button" disabled hidden>Print / Save PDF</button></div></div>'+reportDocument+'</main>'+footer(false)+'</body></html>';

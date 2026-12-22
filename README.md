@@ -179,3 +179,13 @@ Snapshots and recipient addresses are encrypted, with expired copies cleaned
 up on later report-link operations. Saved/printed copies cannot be recalled.
 Email sending shares the existing application-wide and per-actor/address rate
 limits. Tests use synthetic recipients and an in-memory email sink.
+
+The primary MCP endpoint exposes `share_care_report` for active MCP-enabled
+profiles. It accepts the exact child ID and recipient email, optional inclusive
+local dates (default last seven calendar days including today), and an explicit
+optional observation-note inclusion flag. It only prepares an authenticated
+Reports review link with the recipient and date range prefilled. It does not
+send email, create a share, retrieve report records or alter profile visibility.
+The caregiver signs in if needed, reviews the generated report, confirms the
+recipient and clicks Send secure link. Shared web-only read grants do not expose
+this tool's report-sharing capability.

@@ -155,8 +155,8 @@ test("Cloudflare Worker: OAuth and MCP caregiver lifecycle",async()=>{
     const currentTools=await (await rpc(ownerApiToken,"tools/list",undefined,api)).text();
     assert.match(currentTools,/invite_caregiver_by_email/);
     assert.doesNotMatch(currentTools,/"name":"(?:invite_caregiver|accept_invite|accept_email_invite)"/);
-    for(const name of ["create_profile","invite_caregiver_by_email","archive_profile","get_care_summary","get_sleep_timer","start_sleep_timer","end_sleep_timer"]) assert.match(currentTools,new RegExp(name));
-    assert.doesNotMatch(await (await rpc(ownerToken,"tools/list")).text(),/create_profile|invite_caregiver|accept_invite|archive_profile/);
+    for(const name of ["create_profile","invite_caregiver_by_email","share_care_report","archive_profile","get_care_summary","get_sleep_timer","start_sleep_timer","end_sleep_timer"]) assert.match(currentTools,new RegExp(name));
+    assert.doesNotMatch(await (await rpc(ownerToken,"tools/list")).text(),/create_profile|invite_caregiver|accept_invite|archive_profile|share_care_report/);
     const created=await tool(ownerApiToken,"create_profile",{label:"Synthetic MCP-created profile",timezone:"America/Los_Angeles"},api);
     assert.notEqual(created.isError,true,JSON.stringify(created));
     const {childId:privateId,visibility}=JSON.parse(created.content[0].text);
@@ -180,6 +180,28 @@ test("Cloudflare Worker: OAuth and MCP caregiver lifecycle",async()=>{
     assert.ok(caregiverManage.children.some(c=>c.id===privateId&&c.role==="caregiver"&&c.webOnly===1));
     assert.ok(!JSON.parse((await tool(apiToken,"list_children",{},api)).content[0].text).some(c=>c.id===privateId));
     const value=r=>JSON.parse(r.content[0].text);
+    const shareArgs={childId,email:"doctor@example.test",from:"2026-12-15",to:"2026-12-19"};
+    const share=value(await tool(apiToken,"share_care_report",shareArgs,api));
+    const reportReview=new URL(share.reviewUrl);
+    assert.equal(reportReview.origin,branded);
+    assert.equal(reportReview.pathname,"/reports");
+    assert.equal(reportReview.search,"");
+    const reportParams=new URLSearchParams(reportReview.hash.slice(1));
+    assert.equal(reportParams.get("shareProfile"),childId);
+    assert.equal(reportParams.get("shareFrom"),shareArgs.from);
+    assert.equal(reportParams.get("shareTo"),shareArgs.to);
+    assert.equal(reportParams.get("shareEmail"),shareArgs.email);
+    assert.equal(reportParams.has("shareNotes"),false);
+    assert.match(share.status,/No report link or email has been sent/);
+    const defaultShare=value(await tool(ownerApiToken,"share_care_report",{childId,email:shareArgs.email},api));
+    assert.equal((Date.parse(defaultShare.to)-Date.parse(defaultShare.from))/86400000,6);
+    assert.equal((await tool(outsiderApiToken,"share_care_report",shareArgs,api)).isError,true);
+    assert.equal((await tool(ownerApiToken,"share_care_report",{...shareArgs,childId:privateId},api)).isError,true);
+    assert.equal((await tool(apiToken,"share_care_report",{...shareArgs,to:undefined},api)).isError,true);
+    assert.equal((await tool(apiToken,"share_care_report",{...shareArgs,from:"2026-10-01"},api)).isError,true);
+    assert.equal((await db.prepare("SELECT count(*) AS n FROM report_share").first()).n,0);
+    assert.equal((await db.prepare("SELECT count(*) AS n FROM profile_email_attempt").first()).n,0);
+
     const startA={childId,idempotencyKey:randomUUID()},startB={childId,idempotencyKey:randomUUID()};
     const rejected=await tool(outsiderApiToken,"start_sleep_timer",startA,api);
     assert.equal(rejected.isError,true);
@@ -339,6 +361,7 @@ test("Cloudflare Worker: OAuth and MCP caregiver lifecycle",async()=>{
     assert.ok((await check(await webPost("/log/connections",{childId},owner.cookie),200)).connections.some(c=>c.id===client.client_id&&c.enabled));
     const opted=await tool(ownerApiToken,"query_events",{...q,kind:undefined},api);
     assert.equal((await tool(ownerApiToken,"get_care_summary",{childId},api)).isError,true,"Read opt-in must not disclose timer or expand access");
+    assert.equal((await tool(ownerApiToken,"share_care_report",shareArgs,api)).isError,true,"Read opt-in does not authorize report sharing via MCP");
     assert.notEqual(opted.isError,true,JSON.stringify(opted));
     assert.equal(JSON.parse((await tool(ownerApiToken,"query_events",lengthQuery,api)).content[0].text).events.length,0,"Existing opt-ins did not include length");
     const privateLength={...lengthEntry,childId,idempotencyKey:randomUUID()};
